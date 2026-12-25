@@ -26,7 +26,7 @@ from ..config import (
 )
 from ..trouvaille import Trouvaille
 from ..utils import chemin_relatif, lire_texte, parcourir_fichiers
-from .lecture_c import EXT_C, analyser_c
+from .lecture_c import EXT_C, Macros, analyser_c_detail
 
 
 # ---------------------------------------------------------------------------
@@ -192,13 +192,26 @@ class _VisiteurPython(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Assert(self, node):
-        self._ajouter(
-            "assert pour une vérification", GRAVITE_BASSE, node.lineno,
-            "Les assert disparaissent quand Python tourne en mode optimisé "
-            "(python -O). Une vérification de sécurité en assert peut sauter.",
-            "Remplace par un vrai if ... : raise ... pour les contrôles importants.",
-        )
+        # Les assert sont partout dans les scripts d'essai, et c'est très bien.
+        # Le vrai risque : une vérification de SÉCURITÉ faite en assert, qui
+        # disparaît avec « python -O ». On ne sonne que dans ce cas-là.
+        noms = " ".join(
+            n.id if isinstance(n, ast.Name) else n.attr
+            for n in ast.walk(node.test) if isinstance(n, (ast.Name, ast.Attribute))).lower()
+        if _MOTS_SECURITE.search(noms):
+            self._ajouter(
+                "assert pour une vérification de sécurité", GRAVITE_MOYENNE, node.lineno,
+                "Cette vérification (droits, identité, permission) est faite avec assert. "
+                "Les assert disparaissent quand Python tourne en mode optimisé (python -O) : "
+                "la vérification saute.",
+                "Remplace par un vrai if … : raise PermissionError(…).",
+            )
         self.generic_visit(node)
+
+
+_MOTS_SECURITE = re.compile(
+    r"admin|auth|perm|allow|autoris|droit|role|token|jeton|password|passe|owner|"
+    r"proprietaire|login|connecte|signature|verif|csrf|is_staff|is_superuser")
 
 
 def _analyser_python(contenu: str, fichier_rel: str) -> list[Trouvaille]:
@@ -334,13 +347,38 @@ def extensions_analysees() -> set:
     return {".py"} | EXT_MOTIFS | EXT_C
 
 
+def analyser_contenu(contenu: str, rel: str, ext: str, macros=None):
+    """Analyse UN fichier déjà lu. Retourne (trouvailles, appels_tus).
+    Sert à l'étape 2 et à la veille (crochet pre-commit)."""
+    if ext == ".py":
+        return _analyser_python(contenu, rel) + _sql_dans_python(contenu, rel), []
+    if ext in EXT_C:
+        return analyser_c_detail(contenu, rel, macros)
+    return _analyser_texte(contenu, rel, ext), []
+
+
+def macros_du_projet(cfg: ConfigBebitre, fichiers) -> Macros:
+    """Ramasse les #define de tous les fichiers C, pour calculer les tailles."""
+    macros = Macros()
+    for chemin in fichiers:
+        if chemin.suffix.lower() not in EXT_C or cfg.temps_ecoule():
+            continue
+        contenu = lire_texte(chemin)
+        if contenu:
+            macros.ajouter(contenu)
+    return macros
+
+
 def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
     """Lance l'étape 2 au complet."""
     trouvailles: list[Trouvaille] = cfg.tampon()
     analyses: dict[str, int] = {}
     non_analyses: dict[str, int] = {}
+    tus: list[dict] = []
     sait = extensions_analysees()
     fichiers = list(parcourir_fichiers(cfg))
+    cfg.progres("défenses : lecture des #define…")
+    macros = macros_du_projet(cfg, fichiers)
     for i, chemin in enumerate(fichiers):
         if cfg.temps_ecoule():
             trouvailles.append(Trouvaille(
@@ -362,22 +400,16 @@ def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
         analyses[ext] = analyses.get(ext, 0) + 1
         rel = chemin_relatif(chemin, cfg.racine)
         cfg.progres(f"défenses : {rel}")
-        if ext == ".py":
-            trouvailles.extend(_analyser_python(contenu, rel))
-            trouvailles.extend(_sql_dans_python(contenu, rel))
-        elif ext in EXT_C:
-            trouvailles.extend(analyser_c(contenu, rel))
-        else:
-            trouvailles.extend(_analyser_texte(contenu, rel, ext))
+        nouvelles, tus_ici = analyser_contenu(contenu, rel, ext, macros)
+        trouvailles.extend(nouvelles)
+        tus.extend(tus_ici)
 
     def _liste(d: dict) -> str:
         return ", ".join(f"{n} {e}" for e, n in sorted(d.items(), key=lambda x: -x[1])) or "aucun"
 
     total_non = sum(non_analyses.values())
+    par_motifs = {e: n for e, n in analyses.items() if e != ".py"}
     nb_c = sum(n for e, n in analyses.items() if e in EXT_C)
-    note_c = (f" Attention : les {nb_c} fichier(s) C/C++ sont lus PAR MOTIFS seulement "
-              "(indices à vérifier, pas des preuves ; ne rien y trouver ne veut pas dire "
-              "qu'ils sont sûrs)." if nb_c else "")
     trouvailles.append(Trouvaille(
         etape="couverture",
         categorie=("⚠️ Code NON analysé par l'étape 2" if total_non
@@ -388,11 +420,12 @@ def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
             + (f"Fichiers de code NON analysés (langage que Bébitre ne sait pas lire) : "
                f"{_liste(non_analyses)}. Pour eux, « aucune faille » ne veut RIEN dire."
                if total_non else "Aucun fichier de code laissé de côté.")
-            + note_c
         ),
         reparation=("" if not total_non else
                     "Ces fichiers demandent une relecture humaine ou un outil fait pour ce "
                     "langage. Bébitre ne peut pas se prononcer dessus."),
-        extra={"analyses": analyses, "non_analyses": non_analyses, "par_motifs": nb_c},
+        extra={"analyses": analyses, "non_analyses": non_analyses,
+               "par_motifs": sum(par_motifs.values()), "par_motifs_detail": par_motifs,
+               "c": nb_c, "tus": len(tus), "tus_detail": tus[:500]},
     ))
     return trouvailles

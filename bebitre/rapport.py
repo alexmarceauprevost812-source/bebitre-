@@ -43,7 +43,8 @@ def bilan(trouvailles: list[Trouvaille]) -> dict:
     """Ce qui a été regardé / pas regardé, tiré des trouvailles de contexte."""
     b = {
         "lus": None, "sautes": 0, "binaires": 0,
-        "analyses": {}, "non_analyses": {}, "par_motifs": 0,
+        "analyses": {}, "non_analyses": {}, "par_motifs": 0, "par_motifs_detail": {},
+        "tus": 0, "tus_detail": [],
         "non_fiable": [], "partiel": [],
     }
     for t in trouvailles:
@@ -55,6 +56,9 @@ def bilan(trouvailles: list[Trouvaille]) -> dict:
             b["analyses"] = t.extra.get("analyses", {})
             b["non_analyses"] = t.extra.get("non_analyses", {})
             b["par_motifs"] = t.extra.get("par_motifs", 0)
+            b["par_motifs_detail"] = t.extra.get("par_motifs_detail", {})
+            b["tus"] = t.extra.get("tus", 0)
+            b["tus_detail"] = t.extra.get("tus_detail", [])
         if "AUCUN FICHIER LU" in t.categorie or "interrompue" in t.categorie:
             b["non_fiable"].append(t)
         if "temps max" in t.categorie or "arrêté avant la fin" in t.categorie:
@@ -85,7 +89,7 @@ def verdict(trouvailles: list[Trouvaille]) -> tuple[str, bool]:
     if b["sautes"]:
         reserves.append(f"{b['sautes']} fichier(s) ont été sautés (illisibles ou trop gros)")
     if b["par_motifs"]:
-        reserves.append(f"{b['par_motifs']} fichier(s) C/C++ n'ont été lus que PAR MOTIFS — "
+        reserves.append(f"{b['par_motifs']} fichier(s) n'ont été lus que PAR MOTIFS — "
                         "des indices, pas des preuves ; ne rien y trouver ne veut pas dire "
                         "qu'ils sont sûrs")
     if reelles:
@@ -145,10 +149,18 @@ def construire_markdown(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> st
         ana = ", ".join(f"{n} {e}" for e, n in sorted(b["analyses"].items(), key=lambda x: -x[1])) or "aucun"
         L.append(f"- Code analysé par l'étape 2 : {ana}")
         if b["par_motifs"]:
-            L.append(f"- **Dont {b['par_motifs']} fichier(s) C/C++ lus PAR MOTIFS seulement** : "
-                     "Bébitre y repère des appels connus pour être risqués, sans comprendre "
+            detail = ", ".join(f"{n} {e}" for e, n in
+                               sorted(b["par_motifs_detail"].items(), key=lambda x: -x[1]))
+            L.append(f"- **Dont {b['par_motifs']} fichier(s) lus PAR MOTIFS seulement** ({detail}) : "
+                     "Bébitre y repère des écritures connues pour être risquées, sans comprendre "
                      "le programme. Ce sont des indices à vérifier. Une faille de logique ou "
                      "un dépassement fait à la main n'y est PAS vu.")
+        if b["tus"]:
+            L.append(f"- **{b['tus']} appel(s) C d'apparence risquée NON signalés** : leur borne "
+                     "est visible juste au-dessus (taille comparée ou plafonnée, texte qui tient "
+                     "dans le tableau…). « Visible » ne veut pas dire « prouvée » : la liste "
+                     "complète, avec la raison de chaque silence, est dans le fichier JSON "
+                     "(`appels_tus`).")
         if b["nb_non_analyses"]:
             non = ", ".join(f"{n} {e}" for e, n in sorted(b["non_analyses"].items(), key=lambda x: -x[1]))
             L.append(f"- **Code NON analysé (langage non pris en charge) : {non}** — "
@@ -259,6 +271,8 @@ def construire_json(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> str:
         "fichiers_lus": b["lus"],
         "fichiers_sautes": b["sautes"],
         "code_non_analyse": b["non_analyses"],
+        "lus_par_motifs": b["par_motifs_detail"],
+        "appels_tus": b["tus_detail"],
         "resume": compter_par_gravite(failles_reelles(trouvailles)),
         "trouvailles": [t.to_dict() for t in trouvailles],
     }
@@ -297,7 +311,8 @@ def resume_terminal(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> str:
     if b["lus"] is not None:
         L.append(f"  Lu : {b['lus']} fichier(s) texte · sautés : {b['sautes']} · "
                  f"code non analysé : {b['nb_non_analyses']}"
-                 + (f" · C lu par motifs : {b['par_motifs']}" if b["par_motifs"] else ""))
+                 + (f" · lus par motifs : {b['par_motifs']}" if b["par_motifs"] else "")
+                 + (f" · appels C tus (borne visible) : {b['tus']}" if b["tus"] else ""))
     for grav in (GRAVITE_CRITIQUE, GRAVITE_HAUTE, GRAVITE_MOYENNE, GRAVITE_BASSE):
         if compte.get(grav):
             L.append(f"  {EMOJI[grav]} {grav:9} : {compte[grav]}")

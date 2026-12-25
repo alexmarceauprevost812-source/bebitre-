@@ -230,7 +230,7 @@ void f(char *entree, int n, char *cmd) {
     memcpy(t, entree, n);
     int fd = open("/tmp/x.log", O_WRONLY | O_CREAT, 0644);
     printf(entree);
-    const char *journal = "/tmp/journal.txt";
+    FILE *journal = fopen("/tmp/journal.txt", "w");
     strcpy(t, entree); strcpy(t, entree);
 }
 '''
@@ -248,6 +248,8 @@ void f(char *entree, struct pilote *p) {
     int g = open(chemin, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     int h = open(fiche, O_WRONLY | O_CREAT | O_EXCL, 0600);   /* O_EXCL refuse déjà un lien */
     int nul = open("/dev/null", O_RDWR);                      /* périphérique : pas concerné */
+    FILE *lu = fopen("/tmp/lu.txt", "r");                     /* lecture : pas concerné */
+    mon_fs_creer("/tmp/essai", 0);                            /* pas une fonction standard */
     memcpy(t, entree, TUILE * 3);                             /* taille faite de constantes */
     p->open(p);
     printf("%s\\n", entree);
@@ -258,7 +260,7 @@ void f(char *entree, struct pilote *p) {
 def test_lecture_du_c():
     attendus = ("gets()", "strcpy() sans borne", "sprintf() sans borne",
                 "system() avec une commande construite", "memcpy() sans borne visible",
-                "open() en création sans O_EXCL", "chemins fixes dans /tmp",
+                "open() en création sans O_EXCL", "fichier créé dans /tmp (fopen)",
                 "printf() avec un format variable", "(×2 sur la ligne)")
 
     def trouve():
@@ -293,35 +295,137 @@ def test_c_jamais_de_feu_vert():
                    lambda: casse(rapport, "bilan", bilan_menteur))
 
 
-def test_c_borne_vue_au_dessus():
-    """Leçon de LexCore : un strcpy dont la source est mesurée juste au-dessus
-    n'est pas le même risque qu'un strcpy que rien ne borne."""
-    protege = '''void f(const char *entree) {
-    char dst[64], ligne[64];
-    if (strlen(entree) >= sizeof dst) return;
-    strcpy(dst, entree);
-    while (fgets(ligne, sizeof ligne, stdin)) {
-        strcpy(dst, ligne);
-    }
+@contextlib.contextmanager
+def plusieurs(*sabotages):
+    """Applique plusieurs sabotages d'un coup."""
+    with contextlib.ExitStack() as pile:
+        for sabotage in sabotages:
+            pile.enter_context(sabotage)
+        yield
+
+
+def _alertes_c(code: str) -> list:
+    with dossier({"a.c": code}) as d:
+        return [(t.categorie, t.gravite) for t in audit(d, (2,)).trouvailles if t.gravite != "INFO"]
+
+
+# Les cinq exemples de LexCore (mission v0.4, point 1). Chacun : (avec sa borne, sans sa borne).
+EXEMPLES_BORNES = {
+    "if (n >= LONG) n = LONG - 1; puis memcpy": (
+        "#define LONG 1024\nvoid f(const char *t) {\n    static char s[LONG + 8];\n    size_t n = strlen(t);\n"
+        "    if (n >= LONG) n = LONG - 1;\n    memcpy(s, t, n);\n}\n",
+        "#define LONG 1024\nvoid f(const char *t) {\n    static char s[LONG + 8];\n    size_t n = strlen(t);\n"
+        "    memcpy(s, t, n);\n}\n"),
+    "if (n > 200) n = 200; puis memcpy": (
+        "void f(const unsigned char *m, size_t n) {\n    unsigned char bloc[256] = { 0 };\n"
+        "    if (n > 200) n = 200;\n    memcpy(bloc, m, n);\n}\n",
+        "void f(const unsigned char *m, size_t n) {\n    unsigned char bloc[256] = { 0 };\n"
+        "    memcpy(bloc, m, n);\n}\n"),
+    "if (c > … || c > …) return 0; puis memcpy": (
+        "int f(unsigned char *but, size_t place, size_t k, const unsigned char *t, size_t n, size_t i) {\n"
+        "    size_t c = t[i];\n    if (c > n - i || c > place - k) return 0;\n    memcpy(but + k, t + i, c);\n    return 1;\n}\n",
+        "int f(unsigned char *but, size_t place, size_t k, const unsigned char *t, size_t n, size_t i) {\n"
+        "    size_t c = t[i];\n    memcpy(but + k, t + i, c);\n    return 1;\n}\n"),
+    "… && c <= 768) memcpy (borne sur la même ligne)": (
+        "void f(unsigned char *palette, const unsigned char *d, size_t c, const unsigned char *t) {\n"
+        "    if (!memcmp(t, \"PLTE\", 4) && c <= 768) memcpy(palette, d, c);\n}\n",
+        "void f(unsigned char *palette, const unsigned char *d, size_t c, const unsigned char *t) {\n"
+        "    if (!memcmp(t, \"PLTE\", 4)) memcpy(palette, d, c);\n}\n"),
+    "strcat d'un texte fixe dans une boucle bornée": (
+        "#define CODE_MAX 63\nvoid f(const char *code) {\n    char points[CODE_MAX * 3 + 8] = \"\";\n"
+        "    for (int i = 0; code[i] && i < 40; i++) strcat(points, \"●\");\n    strcat(points, \"_\");\n}\n",
+        "#define CODE_MAX 63\nvoid f(const char *code) {\n    char points[CODE_MAX * 3 + 8] = \"\";\n"
+        "    for (int i = 0; code[i]; i++) strcat(points, \"●\");\n}\n"),
 }
-'''
-    nu = "void f(const char *entree) {\n    char dst[64];\n    strcpy(dst, entree);\n}\n"
-    jumeaux = ("static char message[400];\nvoid g(void) {\n    char dit[sizeof message];\n"
-               "    strcpy(dit, message);\n    strcpy(dit, CORBEILLE);\n}\n")
 
-    def classe_bien():
-        with dossier({"a.c": protege}) as d:
-            vus = [(t.categorie, t.gravite) for t in audit(d, (2,)).trouvailles if t.gravite != "INFO"]
-        with dossier({"a.c": nu}) as d:
-            sans = [(t.categorie, t.gravite) for t in audit(d, (2,)).trouvailles if t.gravite != "INFO"]
-        with dossier({"a.c": jumeaux}) as d:
-            pareil = sorted(t.categorie for t in audit(d, (2,)).trouvailles if t.gravite == "BASSE")
-        return (len(vus) == 2 and all("borne est visible" in c and g == "BASSE" for c, g in vus)
-                and sans == [("C : strcpy() sans borne", "MOYENNE")]
-                and pareil == ["C : strcpy() d'un texte fixe", "C : strcpy() — tampons de même taille"])
 
-    contre_epreuve("C : borne vue juste au-dessus", classe_bien,
-                   lambda: casse(lecture_c, "_borne_au_dessus", lambda source, fenetre: False))
+def test_c_se_tait_quand_la_borne_est_visible():
+    """Point 1 de la mission v0.4 : les cinq exemples corrects de LexCore ne
+    sonnent plus ; le même code SANS sa borne sonne."""
+    def sans_borne_sonne():
+        return all(_alertes_c(sans) for _avec, sans in EXEMPLES_BORNES.values())
+
+    def avec_borne_se_tait():
+        bruyants = [nom for nom, (avec, _sans) in EXEMPLES_BORNES.items() if _alertes_c(avec)]
+        assert not bruyants, f"sonne encore malgré la borne : {bruyants}"
+        return True
+
+    contre_epreuve(
+        "C : se tait quand la borne est visible", sans_borne_sonne,
+        lambda: plusieurs(casse(lecture_c, "_borne_variable", lambda v, f: "toujours bornée"),
+                          casse(lecture_c, "_tours_de_boucle", lambda e, m: 1)),
+        avec_borne_se_tait)
+
+
+def test_c_fausses_bornes_ne_trompent_pas():
+    """Ce qui RESSEMBLE à une borne mais n'en est pas une ne doit pas faire taire."""
+    cas = {
+        "h est la limite d'autre chose (cy + y < h)":
+            "void f(char *a, char *b, int h, int cy, int y) {\n    if (cy + y < h) g();\n    memcpy(a, b, (size_t)h * 3);\n}\n",
+        "n est la limite de la boucle (i < n)":
+            "void f(char *a, char *b, int n) {\n    for (int i = 0; i < n; i++) g(i);\n    memcpy(a, b, n);\n}\n",
+        "comparé à zéro seulement":
+            "void f(char *a, char *b, int n) {\n    if (n > 0) memcpy(a, b, n);\n}\n",
+        "trop grand, mais on continue quand même":
+            "void f(char *a, char *b, int n) {\n    if (n > 4096) avertir();\n    memcpy(a, b, n);\n}\n",
+    }
+
+    def toutes_sonnent():
+        return all(_alertes_c(code) for code in cas.values())
+
+    contre_epreuve("C : les fausses bornes ne trompent pas", toutes_sonnent,
+                   lambda: casse(lecture_c, "_borne_variable", lambda v, f: "toujours bornée"))
+
+
+def test_c_tailles_calculees():
+    """Les tailles sont vraiment calculées (#define compris), pas devinées."""
+    def juge_bien():
+        tient = _alertes_c('#define LONG 1024\nstatic char ici[LONG];\nvoid f(void) { strcpy(ici, "/"); }\n')
+        deborde = _alertes_c('void f(void) {\n    char t[4];\n    strcpy(t, "bonjour");\n}\n')
+        plus_petit = _alertes_c("void f(void) {\n    char grand[512], petit[64];\n"
+                                "    fgets(grand, sizeof grand, stdin);\n    strcpy(petit, grand);\n}\n")
+        pareil = _alertes_c("void f(void) {\n    char ligne[512], garde[512];\n"
+                            "    fgets(ligne, sizeof ligne, stdin);\n    strcpy(garde, ligne);\n}\n")
+        boucle_trop = _alertes_c('void f(const char *c) {\n    char p[16] = "";\n'
+                                 '    for (int i = 0; c[i] && i < 40; i++) strcat(p, "●");\n}\n')
+        return (tient == [] and pareil == []
+                and deborde == [("C : strcpy() d'un texte trop long", "HAUTE")]
+                and plus_petit == [("C : strcpy() vers un tampon plus petit", "MOYENNE")]
+                and boucle_trop == [("C : strcat() en boucle : le tampon est trop petit", "MOYENNE")])
+
+    contre_epreuve("C : tailles calculées", juge_bien,
+                   lambda: casse(lecture_c, "_taille_tableau", lambda nom, avant, macros: None))
+
+
+def test_c_strcat_apres_remplissage():
+    """Le vrai petit défaut de LexCore (bureau/atelier.c:77) doit TOUJOURS sonner."""
+    atelier = ('static void chemin_de(char *but, size_t place, const char *nom) { snprintf(but, place, "%s", nom); }\n'
+               'static FILE *commencer(const char *nom) {\n    char c[400];\n    chemin_de(c, sizeof c, nom);\n'
+               '    strcat(c, ".neuf");\n    return fopen(c, "w");\n}\n')
+
+    def trouve():
+        return _alertes_c(atelier) == [("C : strcat() après un remplissage à pleine taille", "MOYENNE")]
+
+    def propre():
+        return _alertes_c('void f(void) {\n    char c[400] = "";\n    strcat(c, ".neuf");\n}\n') == []
+
+    contre_epreuve("C : strcat après un remplissage à pleine taille", trouve,
+                   lambda: casse(lecture_c, "_APPELS", JAMAIS), propre)
+
+
+def test_assert_seulement_pour_la_securite():
+    """Un assert dans un script d'essai ne sonne plus ; une vérification de
+    sécurité faite en assert sonne."""
+    def trouve():
+        with dossier({"a.py": "def supprimer(user):\n    assert user.is_admin\n    tout_effacer()\n"}) as d:
+            return any("assert pour une vérification de sécurité" in x for x in categories(audit(d, (2,))))
+
+    def propre():
+        with dossier({"essai.py": "def test_somme():\n    assert 1 + 1 == 2\n    assert len([1]) == 1\n"}) as d:
+            return not categories(audit(d, (2,)))
+
+    contre_epreuve("assert de sécurité", trouve,
+                   lambda: casse(e2, "_MOTS_SECURITE", JAMAIS), propre)
 
 
 # ──────────────────── PAS DE FAUX CALME (morceaux 1, 6, 8) ────────────────
