@@ -238,6 +238,7 @@ class Extrait:
     """Ce qui est montré au modèle pour UNE alerte."""
     lignes: dict = field(default_factory=dict)        # numéro → code (dans la fonction)
     declarations: dict = field(default_factory=dict)  # numéro → code (hors de la fonction)
+    alerte: int = 0                                   # le numéro de la ligne signalée
     genre: str = "voisinage"                          # "fonction" ou "voisinage"
     coupe: bool = False                               # fonction trop longue : montrée en partie
 
@@ -288,7 +289,7 @@ def extraire(contenu: str, ext: str, ligne: int, nom: str = "", macros=None) -> 
     idx = ligne - 1
     if not 0 <= idx < len(code):
         return None
-    extrait = Extrait()
+    extrait = Extrait(alerte=ligne)
     choisis: list[int] = []
     if ext == ".py":
         try:
@@ -423,6 +424,9 @@ def propre(texte: str, maxi: int = 160) -> str:
     return texte if len(texte) <= maxi else texte[:maxi - 1].rstrip() + "…"
 
 
+_COMPARAISON = re.compile(r"(?<!-)[<>]")      # < > <= >= (mais pas la flèche « -> »)
+
+
 def verifier(reponse: str, extrait: Extrait) -> Avis:
     """Vérifie la réponse du modèle. Tout ce qui ne passe pas est REJETÉ et
     compte comme « je ne sais pas » : format exact, avis connu, et ligne de
@@ -455,6 +459,11 @@ def verifier(reponse: str, extrait: Extrait) -> Avis:
             return rejet(f"la ligne de preuve {preuve} est vide (ou n'était qu'un commentaire)")
     if avis == "fausse" and preuve is None:
         return rejet("« fausse » sans ligne de preuve")
+    # Vu avec un vrai modèle : il donne la ligne signalée elle-même comme preuve.
+    # Ça ne prouve rien, sauf si une comparaison est écrite sur cette ligne.
+    if avis == "fausse" and preuve == extrait.alerte and not _COMPARAISON.search(
+            _CHAINES.sub('""', extrait.montrees()[preuve])):
+        return rejet("la ligne de preuve est la ligne signalée, et aucune borne n'y est écrite")
     return Avis(avis=avis, ligne_preuve=preuve, raison=propre(data["raison"]))
 
 

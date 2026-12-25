@@ -312,15 +312,21 @@ def test_ia_reponse_verifiee_sinon_rejetee():
                  '{"avis": "fausse", "ligne_preuve": true, "raison": "x"}',
                  '{"avis": "fausse", "ligne_preuve": null, "raison": "x"}',     # « fausse » sans preuve
                  '{"avis": "fausse", "ligne_preuve": -1, "raison": "x"}',
+                 '{"avis": "fausse", "ligne_preuve": 15, "raison": "x"}',       # la ligne signalée, sans borne dessus
                  '{"avis": "vraie", "ligne_preuve": null, "raison": ""}']
     vide = ia.extraire("void f(char *s)\n{\n    /* tout va bien */\n    strcpy(t, s);\n}\n", ".c", 4)
+    meme_ligne = ia.extraire("void f(size_t k) {\n    if (k <= 32) memcpy(cases, src, k);\n}\n", ".c", 2)
+    fleche = ia.extraire("void f(struct z *z) {\n    memcpy(z->t, src, z->n);\n}\n", ".c", 2)
 
     def unite():
         return (all(not ia.verifier(r, extrait).rejete for r in bonnes)
                 and all(ia.verifier(r, extrait).rejete and ia.verifier(r, extrait).avis == ia.NSP
                         for r in mauvaises)
                 # une ligne qui n'était qu'un commentaire n'est pas une preuve
-                and ia.verifier('{"avis": "fausse", "ligne_preuve": 3, "raison": "x"}', vide).rejete)
+                and ia.verifier('{"avis": "fausse", "ligne_preuve": 3, "raison": "x"}', vide).rejete
+                # la ligne signalée est une preuve SEULEMENT si la borne est écrite dessus
+                and not ia.verifier('{"avis": "fausse", "ligne_preuve": 2, "raison": "x"}', meme_ligne).rejete
+                and ia.verifier('{"avis": "fausse", "ligne_preuve": 2, "raison": "x"}', fleche).rejete)
 
     def de_bout_en_bout():
         invente = toujours({"avis": "fausse", "ligne_preuve": 9999, "raison": "ligne inventée"})
@@ -551,7 +557,7 @@ def test_ia_banc_refuse_un_modele_qui_cache_le_vrai_defaut():
 
     def ok():
         bon, texte_bon, questions = bilan(eleve)
-        cache, texte_cache, _ = bilan(toujours({"avis": "fausse", "ligne_preuve": 6, "raison": "tout va bien"}))
+        cache, texte_cache, _ = bilan(toujours({"avis": "fausse", "ligne_preuve": 5, "raison": "tout va bien"}))
         return (not bon["refuse"] and bon["valide"] and bon["vrai_defaut"] == "vraie"
                 and bon["bien_vues"] == 1 and "accepté" in texte_bon
                 and cache["refuse"] and "MODÈLE REFUSÉ" in texte_cache

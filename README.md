@@ -229,7 +229,9 @@ au plus, réponse en JSON seulement :
 
 **Bébitre vérifie chaque réponse.** JSON exact (ces trois champs, rien d'autre),
 avis connu, et ligne de preuve **qui existe vraiment** dans le code montré et
-qui n'est pas vide. Un « fausse » sans ligne de preuve est refusé. Tout ce qui
+qui n'est pas vide. Un « fausse » sans ligne de preuve est refusé, et un
+« fausse » qui donne la ligne signalée elle-même comme preuve aussi, sauf si une
+comparaison y est écrite (ajouté après avoir vu un vrai modèle le faire). Tout ce qui
 ne passe pas est **rejeté** et compté « je ne sais pas ». La phrase du modèle
 est nettoyée avant d'entrer dans le rapport (une ligne, pas de lien).
 
@@ -270,12 +272,17 @@ bebitre examen --ia qwen2.5-coder:7b   # le modèle passe l'examen, détail cas 
 | Date | Modèle | École | Note | Fautes graves | Résultat |
 |---|---|---|---|---|---|
 | 2026-12-25 | qwen2.5-coder:7b | `2734e3682eaa` (7 leçons) | 4/10 | 0 | sous la note de passage : Bébitre a travaillé sans lui |
+| 2026-12-25 | qwen2.5-coder:7b | `da412b457b96` (10 leçons) | 4/10 | 1 | sous la note de passage, avec une faute grave |
 
 Ce premier passage a montré trois manques de l'école : le modèle donnait la
 ligne signalée comme preuve au lieu de la ligne de la borne, il ne savait pas
 dire « fausse » pour un texte fixe qui tient, et il ne disait jamais « je ne
 sais pas » quand la destination est un paramètre. Trois leçons et deux phrases
-du rôle ont été ajoutées pour ça. **Attention :** des leçons écrites après avoir
+du rôle ont été ajoutées pour ça. **Elles n'ont pas aidé ce modèle** : même
+note, et la leçon « un texte fixe qui tient » lui a fait dire « fausse » sur un
+texte trop long (une faute grave). Il recopie ses leçons, jusqu'au numéro de
+ligne, plus qu'il ne lit le code. L'examen l'a refusé les deux fois : c'est son
+travail. **Attention :** des leçons écrites après avoir
 vu les erreurs à l'examen rendent l'examen moins neutre. La mesure qui reste
 indépendante, c'est le banc de LexCore, sur les alertes qui ne sont pas des leçons.
 

@@ -61,8 +61,10 @@ def famille(question: str) -> tuple[str, int]:
         if _COMPARE.search(code[n]):
             return "borne", n
     m = _APPEL.search(code.get(alerte, ""))
-    if m and any(re.search(r"\b" + m.group(1) + r"\s*\[", t) for t in code.values()):
-        return "tampon local", alerte
+    if m:       # sa « preuve », s'il dit fausse : la ligne qui déclare le tampon
+        declare = [n for n, t in sorted(code.items()) if re.search(r"\b" + m.group(1) + r"\s*\[", t)]
+        if declare:
+            return "tampon local", declare[0]
     return "ailleurs", alerte
 
 
