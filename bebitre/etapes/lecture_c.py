@@ -35,6 +35,7 @@ EXT_C = {".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh"}
 
 NOTE = " (Lecture par motifs : un indice à vérifier, pas une preuve.)"
 FENETRE = 15   # nombre de lignes regardées au-dessus d'un appel
+FRONTIERE_DE_FONCTION = True   # la fenêtre s'arrête au début de la fonction
 
 MOTS_CLES = ("strcpy", "strcat", "sprintf", "gets", "scanf", "system", "popen", "alloca",
              "memcpy", "memmove", "open", "/tmp", "mktemp", "tmpnam", "tempnam", "printf",
@@ -450,8 +451,23 @@ def analyser_c_detail(contenu: str, fichier_rel: str, macros: Macros | None = No
         fin = debuts[n] - 1 if n < len(debuts) else len(contenu)
         return contenu[debuts[n - 1]:fin].strip()[:140]
 
+    # La fenêtre « au-dessus » ne remonte JAMAIS dans la fonction d'avant : une
+    # borne posée dans une autre fonction ne protège pas celle-ci. limite[i] =
+    # première ligne après la dernière accolade qui a refermé un bloc de niveau 0.
+    limite, niveau, derniere_fin = [], 0, 0
+    for i, texte_ligne in enumerate(structure.split("\n")):
+        limite.append(derniere_fin)
+        for c in texte_ligne:
+            if c == "{":
+                niveau += 1
+            elif c == "}" and niveau > 0:
+                niveau -= 1
+                if niveau == 0:
+                    derniere_fin = i + 1
+
     def debut_fenetre(pos: int, nb: int = FENETRE) -> int:
-        return debuts[max(0, ligne_de(pos) - 1 - nb)]
+        n = ligne_de(pos) - 1
+        return debuts[min(n, max(0, n - nb, limite[n] if FRONTIERE_DE_FONCTION else 0))]
 
     def au_dessus(pos: int, nb: int = FENETRE) -> str:
         return structure[debut_fenetre(pos, nb):pos]
