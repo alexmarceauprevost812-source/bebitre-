@@ -90,6 +90,19 @@ _TYPE = re.compile(
     r"double|size_t|ssize_t|off_t|mode_t|struct|union|enum|FILE|va_list|bool|_Bool|"
     r"u?int(?:8|16|32|64|ptr|max)?_t|wchar_t)\b")
 _BORNE_VISIBLE = re.compile(r"sizeof|^\s*\(?\s*\d+\s*\)?\s*$|^\s*[A-Z][A-Z0-9_]*\s*$|\bMIN\s*\(|\bmin\s*\(")
+_MOTS_NEUTRES = {"sizeof", "size_t", "unsigned", "signed", "int", "long", "short", "char",
+                 "uint8_t", "uint16_t", "uint32_t", "uint64_t", "uintptr_t"}
+
+
+def _borne_visible(expression: str) -> bool:
+    """Vrai si la taille est visiblement bornée : sizeof, un nombre, ou une
+    expression faite seulement de constantes en MAJUSCULES (ex. TUILE * 3)."""
+    if _BORNE_VISIBLE.search(expression):
+        return True
+    noms = [n for n in re.findall(r"[A-Za-z_]\w*", expression) if n not in _MOTS_NEUTRES]
+    return all(re.fullmatch(r"[A-Z][A-Z0-9_]*", n) for n in noms)
+
+
 _CONSTANTE = re.compile(r"^\s*(?:\d+|[A-Z][A-Z0-9_]*|sizeof\b.*)\s*$")
 
 # Appels à regarder. (?<![\w.>]) évite obj.open( , ptr->open( et mon_open( .
@@ -97,6 +110,43 @@ _APPELS = re.compile(
     r"(?<![\w.>])(gets|strcpy|strcat|sprintf|vsprintf|scanf|sscanf|fscanf|system|popen|alloca|"
     r"memcpy|memmove|open|mktemp|tmpnam|tempnam|printf|fprintf|syslog)\s*\(")
 _TMP = re.compile(r'"(?:\\.|[^"\\\n])*/tmp/(?:\\.|[^"\\\n])*"')
+
+
+def _texte_fixe(expression: str) -> bool:
+    """Vrai si la source est un texte fixe : "abc", une CONSTANTE en majuscules,
+    ou un choix entre les deux (cond ? "/" : CORBEILLE)."""
+    e = expression.strip()
+    if "?" in e and ":" in e:
+        e = e.split("?", 1)[1]
+        return all(_texte_fixe(b) for b in e.rsplit(":", 1))
+    return bool(_LITTERAL.match(e) or re.fullmatch(r"\(?\s*[A-Z][A-Z0-9_]*\s*\)?", e))
+
+
+def _borne_au_dessus(source: str, fenetre: str) -> bool:
+    """Regarde les lignes juste au-dessus : la SOURCE y est-elle mesurée ou
+    remplie avec une borne ?  ex.  if (strlen(src) >= sizeof dst) …
+                                   fgets(src, sizeof src, f);   snprintf(src, sizeof src, …)
+    Ça ne PROUVE pas que la borne convient à la destination — ça dit seulement
+    que quelqu'un y a pensé, donc que le risque est plus faible."""
+    noms = re.findall(r"[A-Za-z_]\w*", source)
+    if not noms:
+        return False
+    nom = re.escape(noms[-1])
+    return bool(
+        re.search(rf"strn?len\s*\(\s*(?:\w+\s*(?:->|\.)\s*)*{nom}\s*[,)]", fenetre)
+        or re.search(rf"(?:snprintf|fgets|strlcpy|strncpy|read|recv)\s*\(\s*(?:\w+\s*,\s*)?{nom}\s*,", fenetre))
+
+
+def _meme_taille(destination: str, source: str, avant: str) -> bool:
+    """Vrai si l'un des deux tampons est déclaré avec la taille de l'autre :
+    char dit[sizeof message];  →  strcpy(dit, message) ne peut pas déborder."""
+    d = re.findall(r"[A-Za-z_]\w*", destination)
+    o = re.findall(r"[A-Za-z_]\w*", source)
+    if not d or not o:
+        return False
+    d, o = re.escape(d[-1]), re.escape(o[-1])
+    return bool(re.search(rf"\b{d}\s*\[\s*sizeof\s*\(?\s*{o}\b", avant)
+                or re.search(rf"\b{o}\s*\[\s*sizeof\s*\(?\s*{d}\b", avant))
 
 
 def _est_declaration(args: list[str], avant: str) -> bool:
@@ -127,11 +177,16 @@ def analyser_c(contenu: str, fichier_rel: str) -> list[Trouvaille]:
         fin = debuts[n] - 1 if n < len(debuts) else len(contenu)
         return contenu[debuts[n - 1]:fin].strip()[:140]
 
+    def au_dessus(pos: int, nb_lignes: int = 15) -> str:
+        n = ligne_de(pos)
+        return structure[debuts[max(0, n - 1 - nb_lignes)]:pos]
+
     def est_define(pos: int) -> bool:
         n = ligne_de(pos)
         return structure[debuts[n - 1]:pos].lstrip().startswith("#")
 
     trouvailles: list[Trouvaille] = []
+    lignes_open: set[int] = set()
 
     def ajouter(pos, categorie, gravite, description, reparation):
         trouvailles.append(Trouvaille(
@@ -156,11 +211,25 @@ def analyser_c(contenu: str, fichier_rel: str) -> list[Trouvaille]:
                     "toujours possible. Elle a été retirée du langage C pour ça.",
                     "Remplace par fgets(tampon, sizeof tampon, stdin).")
         elif nom in ("strcpy", "strcat") and n == 2:
-            if lit[1]:
+            if lit[1] or _texte_fixe(args[1]):
                 ajouter(pos, f"{nom}() d'un texte fixe", GRAVITE_BASSE,
                         f"{nom}() copie sans vérifier la place. Ici le texte est fixe : "
                         "c'est sûr seulement si le tampon de destination est assez grand.",
                         "Vérifie la taille de la destination, ou utilise snprintf / strlcpy.")
+            elif _meme_taille(args[0], args[1], structure[:pos]):
+                ajouter(pos, f"{nom}() — tampons de même taille", GRAVITE_BASSE,
+                        f"{nom}() copie sans borne, MAIS l'un des deux tampons est déclaré "
+                        "avec la taille de l'autre (sizeof) : la copie ne peut pas dépasser "
+                        "tant que la source se termine bien par un zéro.",
+                        "Rien à faire si la source est toujours une chaîne terminée.")
+            elif _borne_au_dessus(args[1], au_dessus(pos)):
+                ajouter(pos, f"{nom}() — une borne est visible juste au-dessus", GRAVITE_BASSE,
+                        f"{nom}() copie sans connaître la taille de la destination, MAIS la "
+                        "source est mesurée ou remplie avec une borne dans les lignes juste "
+                        "au-dessus : c'est probablement correct. À confirmer que cette borne "
+                        "convient bien à la destination.",
+                        "Si la borne est la bonne, rien à faire. Pour que ça se voie sur la "
+                        "ligne même : snprintf(dst, sizeof dst, \"%s\", src).")
             else:
                 ajouter(pos, f"{nom}() sans borne", GRAVITE_MOYENNE,
                         f"{nom}() copie jusqu'au zéro final sans connaître la taille de la "
@@ -198,7 +267,7 @@ def analyser_c(contenu: str, fichier_rel: str) -> list[Trouvaille]:
                         "la pile déborde — sans erreur à vérifier.",
                         "Borne la taille avant, ou utilise malloc et vérifie le retour.")
         elif nom in ("memcpy", "memmove") and n == 3:
-            if not _BORNE_VISIBLE.search(args[2]):
+            if not _borne_visible(args[2]):
                 ajouter(pos, f"{nom}() sans borne visible", GRAVITE_BASSE,
                         f"La taille passée à {nom}() est une variable ({args[2][:40]}). Rien "
                         "sur cette ligne ne montre qu'elle est bornée par la destination.",
@@ -208,14 +277,22 @@ def analyser_c(contenu: str, fichier_rel: str) -> list[Trouvaille]:
             drapeaux = args[1]
             if "O_" not in drapeaux:
                 continue
+            if re.match(r'^L?"/(?:dev|proc|sys)/', args[0]):
+                continue   # périphériques et pseudo-fichiers du système : pas concernés
+            dans_tmp = "/tmp/" in args[0]
+            lignes_open.add(ligne_de(pos))
             if "O_CREAT" in drapeaux and "O_EXCL" not in drapeaux:
                 ajouter(pos, "open() en création sans O_EXCL", GRAVITE_MOYENNE,
                         "Création de fichier sans O_EXCL : si un fichier ou un lien "
                         "symbolique est déjà là, il est ouvert tel quel — quelqu'un peut "
-                        "faire écrire ailleurs.",
+                        "faire écrire ailleurs."
+                        + (" En plus, le chemin est dans /tmp, où tout le monde peut écrire."
+                           if dans_tmp else ""),
                         "Ajoute O_EXCL (échoue si ça existe) et O_NOFOLLOW ; choisis des "
                         "droits serrés (0600).")
-            elif re.search(r"O_(?:WRONLY|RDWR|TRUNC|APPEND)", drapeaux) and "O_NOFOLLOW" not in drapeaux:
+            elif (re.search(r"O_(?:WRONLY|RDWR|TRUNC|APPEND)", drapeaux)
+                  and "O_NOFOLLOW" not in drapeaux
+                  and not ("O_CREAT" in drapeaux and "O_EXCL" in drapeaux)):  # O_EXCL refuse déjà un lien
                 ajouter(pos, "open() en écriture sans O_NOFOLLOW", GRAVITE_BASSE,
                         "Ouverture en écriture qui suit les liens symboliques : si le chemin "
                         "est dans un dossier où d'autres peuvent écrire, on peut te faire "
@@ -234,17 +311,32 @@ def analyser_c(contenu: str, fichier_rel: str) -> list[Trouvaille]:
                         "l'extérieur, des %x / %n permettent de lire ou d'écrire la mémoire.",
                         f"Écris {nom}({'' if idx == 0 else '…, '}\"%s\", variable).")
 
-    # Fichiers dans /tmp (une trouvaille par ligne)
+    # Chemins fixes dans /tmp : UNE trouvaille par fichier, pas une par ligne.
+    # (Les lignes où un open() est déjà signalé ne sont pas recomptées.)
     if "/tmp/" in contenu:
-        vues = set()
-        for m in _TMP.finditer(texte):
-            n_ligne = ligne_de(m.start())
-            if n_ligne in vues:
-                continue
-            vues.add(n_ligne)
-            ajouter(m.start(), "fichier dans /tmp", GRAVITE_MOYENNE,
-                    "Un chemin fixe dans /tmp : tout le monde peut y écrire, donc quelqu'un "
-                    "peut créer ce fichier (ou un lien) avant ton programme.",
-                    "Utilise mkstemp() / mkdtemp(), ou un dossier privé (droits 0700).")
+        lignes_tmp = sorted({ligne_de(m.start()) for m in _TMP.finditer(texte)} - lignes_open)
+        if lignes_tmp:
+            apercu = ", ".join(str(n) for n in lignes_tmp[:10]) + ("…" if len(lignes_tmp) > 10 else "")
+            trouvailles.append(Trouvaille(
+                etape="defenses", categorie="C : chemins fixes dans /tmp", gravite=GRAVITE_BASSE,
+                fichier=fichier_rel, ligne=lignes_tmp[0],
+                description=(f"{len(lignes_tmp)} ligne(s) de ce fichier nomment un chemin fixe dans "
+                            "/tmp. Si le programme y CRÉE un fichier, quelqu'un d'autre peut le "
+                            "créer (ou y mettre un lien) avant lui. Si ce sont des essais ou de "
+                            "simples lectures, ce n'est pas un problème." + NOTE),
+                reparation="Pour créer un fichier temporaire : mkstemp() / mkdtemp(), ou un dossier privé (0700).",
+                preuve=f"lignes : {apercu}\nex. : {ligne_source(debuts[lignes_tmp[0] - 1])}",
+                extra={"par_motifs": True}))
 
-    return trouvailles
+    # Plusieurs fois le même problème sur la même ligne → une seule trouvaille « ×N ».
+    fusion: dict = {}
+    for t in trouvailles:
+        cle = (t.categorie, t.ligne)
+        if cle in fusion:
+            fusion[cle].extra["fois"] = fusion[cle].extra.get("fois", 1) + 1
+        else:
+            fusion[cle] = t
+    for t in fusion.values():
+        if t.extra.get("fois", 1) > 1:
+            t.categorie += f" (×{t.extra['fois']} sur la ligne)"
+    return list(fusion.values())

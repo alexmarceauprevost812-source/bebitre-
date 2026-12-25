@@ -131,6 +131,15 @@ FAUX_POSITIFS = {
 MOTIF_CHAINE = re.compile(r"""['"]([A-Za-z0-9_\-+/=]{24,})['"]""")
 
 
+def _est_alphabet(valeur: str) -> bool:
+    """Vrai pour une table de caractères (« ABCDEF…xyz0123456789 ») : beaucoup de
+    désordre apparent, mais c'est juste l'alphabet dans l'ordre."""
+    if len(valeur) < 2:
+        return False
+    suites = sum(1 for a, b in zip(valeur, valeur[1:]) if ord(b) - ord(a) == 1)
+    return suites / (len(valeur) - 1) > 0.5
+
+
 def _est_faux_positif(valeur: str) -> bool:
     v = valeur.strip().lower()
     if v in FAUX_POSITIFS:
@@ -198,7 +207,7 @@ def _scanner_texte(contenu: str, fichier_rel: str) -> list[Trouvaille]:
     # 3) Chaînes à haute entropie (secrets inconnus)
     for m in MOTIF_CHAINE.finditer(contenu):
         candidat = m.group(1)
-        if len(candidat) < 28 or _est_faux_positif(candidat):
+        if len(candidat) < 28 or _est_faux_positif(candidat) or _est_alphabet(candidat):
             continue
         ent = entropie_shannon(candidat)
         if ent < 4.3:

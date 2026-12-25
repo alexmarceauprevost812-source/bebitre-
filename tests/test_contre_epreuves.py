@@ -124,7 +124,9 @@ def test_secret_haute_entropie():
             return any("haute entropie" in x for x in categories(audit(d, (1,))))
 
     def propre():
-        with dossier({"a.py": 'x = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n'}) as d:
+        # du texte régulier, et une table de caractères (l'alphabet dans l'ordre)
+        with dossier({"a.py": 'x = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n'
+                              'y = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"\n'}) as d:
             return not categories(audit(d, (1,)))
 
     contre_epreuve("chaîne à haute entropie", trouve,
@@ -228,6 +230,8 @@ void f(char *entree, int n, char *cmd) {
     memcpy(t, entree, n);
     int fd = open("/tmp/x.log", O_WRONLY | O_CREAT, 0644);
     printf(entree);
+    const char *journal = "/tmp/journal.txt";
+    strcpy(t, entree); strcpy(t, entree);
 }
 '''
 C_PROPRE = '''#include <string.h>
@@ -242,6 +246,9 @@ void f(char *entree, struct pilote *p) {
     memcpy(t, entree, sizeof(t));
     int fd = open("donnees.bin", O_RDONLY);
     int g = open(chemin, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    int h = open(fiche, O_WRONLY | O_CREAT | O_EXCL, 0600);   /* O_EXCL refuse déjà un lien */
+    int nul = open("/dev/null", O_RDWR);                      /* périphérique : pas concerné */
+    memcpy(t, entree, TUILE * 3);                             /* taille faite de constantes */
     p->open(p);
     printf("%s\\n", entree);
 }
@@ -251,8 +258,8 @@ void f(char *entree, struct pilote *p) {
 def test_lecture_du_c():
     attendus = ("gets()", "strcpy() sans borne", "sprintf() sans borne",
                 "system() avec une commande construite", "memcpy() sans borne visible",
-                "open() en création sans O_EXCL", "fichier dans /tmp",
-                "printf() avec un format variable")
+                "open() en création sans O_EXCL", "chemins fixes dans /tmp",
+                "printf() avec un format variable", "(×2 sur la ligne)")
 
     def trouve():
         with dossier({"noyau.c": C_PIEGES}) as d:
@@ -284,6 +291,37 @@ def test_c_jamais_de_feu_vert():
 
     contre_epreuve("pas de 🎉 sur du C lu par motifs", pas_de_feu_vert,
                    lambda: casse(rapport, "bilan", bilan_menteur))
+
+
+def test_c_borne_vue_au_dessus():
+    """Leçon de LexCore : un strcpy dont la source est mesurée juste au-dessus
+    n'est pas le même risque qu'un strcpy que rien ne borne."""
+    protege = '''void f(const char *entree) {
+    char dst[64], ligne[64];
+    if (strlen(entree) >= sizeof dst) return;
+    strcpy(dst, entree);
+    while (fgets(ligne, sizeof ligne, stdin)) {
+        strcpy(dst, ligne);
+    }
+}
+'''
+    nu = "void f(const char *entree) {\n    char dst[64];\n    strcpy(dst, entree);\n}\n"
+    jumeaux = ("static char message[400];\nvoid g(void) {\n    char dit[sizeof message];\n"
+               "    strcpy(dit, message);\n    strcpy(dit, CORBEILLE);\n}\n")
+
+    def classe_bien():
+        with dossier({"a.c": protege}) as d:
+            vus = [(t.categorie, t.gravite) for t in audit(d, (2,)).trouvailles if t.gravite != "INFO"]
+        with dossier({"a.c": nu}) as d:
+            sans = [(t.categorie, t.gravite) for t in audit(d, (2,)).trouvailles if t.gravite != "INFO"]
+        with dossier({"a.c": jumeaux}) as d:
+            pareil = sorted(t.categorie for t in audit(d, (2,)).trouvailles if t.gravite == "BASSE")
+        return (len(vus) == 2 and all("borne est visible" in c and g == "BASSE" for c, g in vus)
+                and sans == [("C : strcpy() sans borne", "MOYENNE")]
+                and pareil == ["C : strcpy() d'un texte fixe", "C : strcpy() — tampons de même taille"])
+
+    contre_epreuve("C : borne vue juste au-dessus", classe_bien,
+                   lambda: casse(lecture_c, "_borne_au_dessus", lambda source, fenetre: False))
 
 
 # ──────────────────── PAS DE FAUX CALME (morceaux 1, 6, 8) ────────────────

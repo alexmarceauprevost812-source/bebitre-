@@ -196,7 +196,7 @@ machine est affiché ⏭ *sauté*, jamais ✅.
 
 ---
 
-## État du projet — v0.3.0 « solide avant d'être fort »
+## État du projet — v0.3.1 « solide avant d'être fort »
 
 - ✅ Secrets (code + historique Git)
 - ✅ Carte des défenses : Python (AST), C/C++ et autres langages (par motifs)

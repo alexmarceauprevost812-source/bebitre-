@@ -62,8 +62,9 @@ HACHAGE_FAIBLE = {"md5", "sha1"}
 
 
 class _VisiteurPython(ast.NodeVisitor):
-    def __init__(self, fichier_rel: str):
+    def __init__(self, fichier_rel: str, lignes: list | None = None):
         self.fichier_rel = fichier_rel
+        self.lignes = lignes or []
         self.trouvailles: list[Trouvaille] = []
         self.nb_try = 0
         self.nb_validation = 0
@@ -71,9 +72,13 @@ class _VisiteurPython(ast.NodeVisitor):
         self.utilise_subprocess_liste = False
 
     def _ajouter(self, categorie, gravite, ligne, desc, rep):
+        preuve = ""
+        if ligne and 0 < ligne <= len(self.lignes):
+            preuve = self.lignes[ligne - 1].strip()[:140]
         self.trouvailles.append(Trouvaille(
             etape="defenses", categorie=categorie, gravite=gravite,
             fichier=self.fichier_rel, ligne=ligne, description=desc, reparation=rep,
+            preuve=preuve,
         ))
 
     def visit_Try(self, node):
@@ -206,7 +211,7 @@ def _analyser_python(contenu: str, fichier_rel: str) -> list[Trouvaille]:
             description="Bébitre n'a pas pu analyser ce fichier (erreur de syntaxe).",
             reparation="Corrige la syntaxe pour que l'analyse puisse se faire.",
         )]
-    v = _VisiteurPython(fichier_rel)
+    v = _VisiteurPython(fichier_rel, contenu.splitlines())
     v.visit(arbre)
     return v.trouvailles
 
