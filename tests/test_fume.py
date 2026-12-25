@@ -56,8 +56,34 @@ def test_fuzzing():
     assert any(c.startswith("Gel") for c in cats), "aucun gel trouvé"
 
 
+def test_gel_sans_alarme():
+    """Le gel doit être trouvé MÊME sans SIGALRM (cas de Windows) :
+    c'est le parent qui coupe et le battement de cœur qui dit où ça figeait."""
+    import os, tempfile, shutil
+    ancien = os.environ.get("BEBITRE_SANS_ALARME")
+    os.environ["BEBITRE_SANS_ALARME"] = "1"
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            shutil.copy(DEMO / "bugs_a_fuzzer.py", d)
+            cfg = ConfigBebitre(racine=d, etapes=(3,), timeout_attaque=1.0,
+                                nb_essais_par_fonction=30, secondes_acharnement=2.0,
+                                budget_par_fichier=6.0)
+            res = auditer(cfg)
+    finally:
+        if ancien is None:
+            os.environ.pop("BEBITRE_SANS_ALARME", None)
+        else:
+            os.environ["BEBITRE_SANS_ALARME"] = ancien
+    gels = [t for t in res.trouvailles if t.categorie.startswith("Gel")]
+    assert gels, "aucun gel trouvé sans alarme (chemin Windows)"
+    assert "attendre_zero" in gels[0].categorie, "le gel n'est pas attribué à la bonne fonction"
+    assert any("alarme par appel : non" in (t.preuve or "") for t in res.trouvailles), \
+        "le rapport ne dit pas que l'alarme est inactive"
+
+
 if __name__ == "__main__":
     test_secrets_et_defenses()
     test_formats_fournisseurs()
     test_fuzzing()
+    test_gel_sans_alarme()
     print("✅ Tous les tests de fumée passent.")

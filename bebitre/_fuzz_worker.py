@@ -1,24 +1,25 @@
 """
-Bébitre — Travailleur de fuzzing (isolé).  🕷️
+Bébitre — Travailleur de fuzzing (isolé, multiplateforme).  🕷️
 
-Ce fichier n'est PAS lancé directement. L'étape 3 le démarre dans un
-sous-processus isolé (python -I) pour chaque fichier Python à attaquer.
-Si le code cible plante, gèle ou mange toute la mémoire, c'est le
-sous-processus qui tombe, pas Bébitre.
+Ce fichier n'est PAS lancé directement. L'étape 3 le démarre dans des
+sous-processus isolés (python -I).
 
-Il fait trois choses pour chaque fonction publique :
-  1. DÉCOUVERTE  — bombarde la fonction d'entrées méchantes au hasard.
-  2. ACHARNEMENT — dès qu'une entrée casse, l'araignée met le poids dessus :
-     elle mute autour de l'entrée fautive pour trouver pire, et réduit
-     l'entrée au plus petit cas qui casse encore (pour pointer la vraie ligne).
-  3. RÉSISTANCE  — envoie des entrées de plus en plus grosses et mesure le
-     temps : si ça explose, c'est un risque de blocage (déni de service).
+Pourquoi deux modes ? Pour détecter les GELS partout, Windows compris.
+Sous Windows, signal.SIGALRM n'existe pas : impossible de couper un appel
+qui fige depuis l'intérieur. La solution qui marche partout : le PARENT
+attaque une fonction à la fois, dans son propre sous-processus, et le coupe
+s'il dépasse le délai. Avant chaque appel, le travailleur écrit un
+« battement de cœur » (quelle fonction, quelle entrée) ; si le parent doit
+couper, il lit ce battement pour savoir exactement ce qui figeait.
 
-Chaque trouvaille est écrite en JSON (une par ligne), vidée aussitôt pour ne
-rien perdre si le processus se fait tuer.
+Modes :
+  --lister            : importe le fichier, écrit les limites actives et la
+                        liste des fonctions publiques.
+  --fonction:<nom>    : attaque UNE fonction (découverte, acharnement,
+                        résistance) et écrit ses trouvailles.
 
 Protocole (arguments) :
-    worker.py  <fichier_resultats>  <fichier_cible>  <racine_bac>  <config_json>
+    worker.py  <resultats>  <cible>  <bac>  <config_json>  <battement>  <mode>
 """
 
 from __future__ import annotations
@@ -26,7 +27,6 @@ from __future__ import annotations
 import importlib.util
 import inspect
 import json
-import math
 import os
 import random
 import signal
@@ -35,29 +35,17 @@ import time
 import traceback
 
 
-def poser_limites(memoire_mo: int = 1536, cpu_s: int = 240) -> None:
-    try:
-        import resource
-    except ImportError:
-        return
-    octets = memoire_mo * 1024 * 1024
-    for res, val in (
-        (getattr(resource, "RLIMIT_AS", None), octets),
-        (getattr(resource, "RLIMIT_CPU", None), cpu_s),
-        (getattr(resource, "RLIMIT_FSIZE", None), 50 * 1024 * 1024),
-    ):
-        if res is None:
-            continue
-        try:
-            _, dur = resource.getrlimit(res)
-            nouveau = val if (dur == resource.RLIM_INFINITY or val < dur) else dur
-            resource.setrlimit(res, (nouveau, dur))
-        except (ValueError, OSError):
-            pass
+A_ALARME = hasattr(signal, "SIGALRM") and not os.environ.get("BEBITRE_SANS_ALARME")
+try:
+    import resource as _resource
+    A_RESOURCE = True
+except ImportError:
+    _resource = None
+    A_RESOURCE = False
 
 
 class _Gel(Exception):
-    pass
+    """Levée par l'alarme quand un appel dépasse le délai (Linux seulement)."""
 
 
 def _sur_alarme(signum, frame):
@@ -65,15 +53,33 @@ def _sur_alarme(signum, frame):
 
 
 def _alarme(secondes: int) -> None:
-    if hasattr(signal, "SIGALRM"):
-        signal.alarm(max(0, secondes))
+    if A_ALARME:
+        signal.alarm(max(0, int(secondes)))
+
+
+def poser_limites(memoire_mo: int = 1536) -> None:
+    if not A_RESOURCE:
+        return
+    octets = memoire_mo * 1024 * 1024
+    for res, val in (
+        (getattr(_resource, "RLIMIT_AS", None), octets),
+        (getattr(_resource, "RLIMIT_FSIZE", None), 50 * 1024 * 1024),
+    ):
+        if res is None:
+            continue
+        try:
+            _, dur = _resource.getrlimit(res)
+            nouveau = val if (dur == _resource.RLIM_INFINITY or val < dur) else dur
+            _resource.setrlimit(res, (nouveau, dur))
+        except (ValueError, OSError):
+            pass
 
 
 # -- Munitions ----------------------------------------------------------------
 def pool_entrees() -> list:
     grande = "A" * 20000
     a = []
-    a.append(a)  # liste qui se contient elle-même (piège la récursion)
+    a.append(a)
     return [
         None, True, False,
         0, 1, -1, 2, -2, 10 ** 9, 2 ** 63, -(2 ** 63), 10 ** 30,
@@ -90,31 +96,35 @@ def pool_entrees() -> list:
     ]
 
 
-def generer_appels(n_params: int, nb_essais: int, rng: random.Random) -> list[tuple]:
-    pool = pool_entrees()
-    if n_params == 0:
-        return [()]
-    appels = [tuple(None for _ in range(n_params)), tuple("" for _ in range(n_params))]
-    for _ in range(nb_essais):
-        appels.append(tuple(rng.choice(pool) for _ in range(n_params)))
-    return appels
-
-
-def _nb_params(fonction) -> tuple[int, bool]:
+def nb_params(fonction) -> int:
     try:
         sig = inspect.signature(fonction)
     except (ValueError, TypeError):
-        return (1, False)
+        return 1
     n = 0
-    var = False
     for p in sig.parameters.values():
-        if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
-            var = True
-            continue
-        if p.kind == p.KEYWORD_ONLY:
+        if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD, p.KEYWORD_ONLY):
             continue
         n += 1
-    return (n, var)
+    return n
+
+
+def generer_appels(n: int, nb_essais: int, rng: random.Random) -> list[tuple]:
+    pool = pool_entrees()
+    if n == 0:
+        return [()]
+    # Entrées de base GARANTIES (pas laissées au hasard) : vide, zéro, un, négatif…
+    appels = [
+        tuple(None for _ in range(n)), tuple("" for _ in range(n)),
+        tuple(0 for _ in range(n)), tuple(1 for _ in range(n)),
+        tuple(-1 for _ in range(n)), tuple([] for _ in range(n)),
+    ]
+    if n >= 2:
+        appels.append((1,) + tuple(0 for _ in range(n - 1)))   # ex. division par zéro
+        appels.append(("abc",) + tuple(0 for _ in range(n - 1)))
+    for _ in range(nb_essais):
+        appels.append(tuple(rng.choice(pool) for _ in range(n)))
+    return appels
 
 
 # -- Classement ---------------------------------------------------------------
@@ -125,9 +135,7 @@ ERREURS_CRASH = (
 )
 
 
-def classer(exc: BaseException) -> tuple[str, str] | None:
-    if isinstance(exc, _Gel):
-        return ("gel", "L'appel ne répond plus (dépassement du temps limite).")
+def classer(exc: BaseException):
     if isinstance(exc, ERREURS_CRASH):
         return ("crash", f"{type(exc).__name__}: {exc}")
     if isinstance(exc, ERREURS_CONTROLEES):
@@ -135,16 +143,13 @@ def classer(exc: BaseException) -> tuple[str, str] | None:
     return ("crash", f"{type(exc).__name__}: {exc}")
 
 
-def ligne_exacte(fichier_cible: str) -> int | None:
-    """Trouve, dans la trace actuelle, la DERNIÈRE ligne du fichier cible.
-    C'est la vraie ligne où ça a cassé, pas juste le début de la fonction."""
+def ligne_exacte(fichier_cible: str):
     tb = sys.exc_info()[2]
     cible = os.path.realpath(fichier_cible)
     trouve = None
     while tb is not None:
-        nomf = tb.tb_frame.f_code.co_filename
         try:
-            if os.path.realpath(nomf) == cible:
+            if os.path.realpath(tb.tb_frame.f_code.co_filename) == cible:
                 trouve = tb.tb_lineno
         except OSError:
             pass
@@ -152,7 +157,7 @@ def ligne_exacte(fichier_cible: str) -> int | None:
     return trouve
 
 
-def _apercu(valeur) -> str:
+def apercu(valeur) -> str:
     try:
         r = repr(valeur)
     except Exception:
@@ -160,24 +165,23 @@ def _apercu(valeur) -> str:
     return r if len(r) <= 80 else r[:77] + "…"
 
 
-# -- Mutation (pour l'acharnement) --------------------------------------------
-def muter(valeur, rng: random.Random):
+def muter(valeur, rng):
     pool = pool_entrees()
     if isinstance(valeur, str):
-        choix = rng.randint(0, 4)
-        if choix == 0:
+        c = rng.randint(0, 4)
+        if c == 0:
             return valeur * 2
-        if choix == 1:
+        if c == 1:
             return valeur + rng.choice(["\x00", "💥", "../", "'", "%n"])
-        if choix == 2:
+        if c == 2:
             return valeur[: max(0, len(valeur) // 2)]
-        if choix == 3:
+        if c == 3:
             return valeur.encode("utf-8", "surrogatepass") if valeur else b"\x00"
         return rng.choice(pool)
     if isinstance(valeur, bool):
         return not valeur
     if isinstance(valeur, int):
-        return rng.choice([valeur + 1, valeur - 1, valeur * 2, -valeur, valeur * 10 ** 6, 2 ** 63])
+        return rng.choice([valeur + 1, valeur - 1, valeur * 2, -valeur, valeur * 10 ** 6])
     if isinstance(valeur, float):
         return rng.choice([valeur * 2, -valeur, float("inf"), float("nan")])
     if isinstance(valeur, list):
@@ -185,7 +189,7 @@ def muter(valeur, rng: random.Random):
     return rng.choice(pool)
 
 
-def muter_args(args: tuple, rng: random.Random) -> tuple:
+def muter_args(args, rng):
     if not args:
         return args
     args = list(args)
@@ -194,236 +198,233 @@ def muter_args(args: tuple, rng: random.Random) -> tuple:
     return tuple(args)
 
 
-def reduire(fonction, args: tuple, timeout: int) -> tuple:
+def reduire(fonction, args):
     """Rapetisse l'entrée fautive tout en gardant un plantage (cas minimal)."""
     def casse(a):
-        _alarme(timeout)
         try:
             fonction(*a)
             return False
         except BaseException as e:  # noqa: BLE001
             return classer(e) is not None
-        finally:
-            _alarme(0)
 
-    change = True
-    tours = 0
-    while change and tours < 40:
-        change = False
-        tours += 1
+    change, tours = True, 0
+    while change and tours < 30:
+        change, tours = False, tours + 1
         for i, v in enumerate(args):
-            candidat = None
+            cand = None
             if isinstance(v, str) and len(v) > 1:
-                candidat = v[: len(v) // 2]
+                cand = v[: len(v) // 2]
             elif isinstance(v, (list, tuple)) and len(v) > 1:
-                candidat = type(v)(list(v)[: len(v) // 2])
+                cand = type(v)(list(v)[: len(v) // 2])
             elif isinstance(v, int) and v not in (0, 1, -1):
-                candidat = v // 2
-            if candidat is None:
+                cand = v // 2
+            if cand is None:
                 continue
-            essai = tuple(candidat if j == i else x for j, x in enumerate(args))
+            essai = tuple(cand if j == i else x for j, x in enumerate(args))
             try:
                 if casse(essai):
-                    args = essai
-                    change = True
+                    args, change = essai, True
             except Exception:
                 pass
     return args
 
 
+def importer(fichier_cible):
+    nom_mod = "cible_" + str(abs(hash(fichier_cible)))
+    spec = importlib.util.spec_from_file_location(nom_mod, fichier_cible)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module, nom_mod
+
+
 def main() -> int:
-    if len(sys.argv) < 5:
+    if len(sys.argv) < 7:
         return 2
-    fichier_resultats, fichier_cible, racine_bac, config_json = sys.argv[1:5]
+    f_res, f_cible, bac, config_json, f_battement, mode = sys.argv[1:7]
     cfg = json.loads(config_json)
     nb_essais = int(cfg.get("nb_essais", 50))
-    timeout = max(1, int(math.ceil(cfg.get("timeout", 5))))
     graine = int(cfg.get("graine", 1994))
-    escalade_max = float(cfg.get("escalade", 25))      # secondes max d'acharnement / faille
+    escalade = float(cfg.get("escalade", 20))
     faire_stress = bool(cfg.get("stress", True))
-    budget_fichier = float(cfg.get("budget_fichier", 90))
+    timeout = max(1, int(cfg.get("timeout", 5)))
 
-    debut = time.time()
-    poser_limites()
-    os.chdir(racine_bac)
-    sys.path.insert(0, os.path.dirname(fichier_cible))
-    sys.path.insert(0, racine_bac)
-
-    sortie = open(fichier_resultats, "a", encoding="utf-8")
-
-    def ecrire(d: dict) -> None:
-        sortie.write(json.dumps(d, ensure_ascii=False) + "\n")
-        sortie.flush()
-        os.fsync(sortie.fileno())
-
-    def temps_restant() -> float:
-        return budget_fichier - (time.time() - debut)
-
-    if hasattr(signal, "SIGALRM"):
+    if A_ALARME:
         signal.signal(signal.SIGALRM, _sur_alarme)
 
-    # -- Importer le module --------------------------------------------------
-    nom_mod = "cible_" + str(abs(hash(fichier_cible)))
+    poser_limites()
     try:
-        spec = importlib.util.spec_from_file_location(nom_mod, fichier_cible)
-        module = importlib.util.module_from_spec(spec)
-        _alarme(timeout * 3)
-        spec.loader.exec_module(module)
-        _alarme(0)
-    except _Gel:
-        ecrire({"fonction": "(chargement)", "type": "gel",
-                "detail": "Le fichier gèle juste en se chargeant.", "entree": ""})
-        return 0
-    except ERREURS_CONTROLEES:
-        return 0
-    except BaseException as e:
-        nom = type(e).__name__
-        genre = "non_testable" if nom in ("ImportError", "ModuleNotFoundError") else "crash"
-        ecrire({"fonction": "(chargement)", "type": genre,
-                "detail": f"{nom}: {e}", "entree": "", "ligne": ligne_exacte(fichier_cible)})
+        from . import _garde_fous  # noqa: F401  (installé à l'import si présent)
+    except Exception:
+        pass
+    os.chdir(bac)
+    sys.path.insert(0, os.path.dirname(f_cible))
+    sys.path.insert(0, bac)
+
+    out = open(f_res, "a", encoding="utf-8")
+
+    def ecrire(d):
+        out.write(json.dumps(d, ensure_ascii=False) + "\n")
+        out.flush()
+        os.fsync(out.fileno())
+
+    def battre(fonction, phase, entree, ligne):
+        # Battement de cœur : ce qu'on est en train d'essayer, AVANT l'appel.
+        try:
+            with open(f_battement, "w", encoding="utf-8") as b:
+                json.dump({"fonction": fonction, "phase": phase,
+                           "entree": entree, "ligne": ligne}, b, ensure_ascii=False)
+                b.flush()
+                os.fsync(b.fileno())
+        except OSError:
+            pass
+
+    def calmer():
+        try:
+            with open(f_battement, "w", encoding="utf-8") as b:
+                b.write("{}")
+        except OSError:
+            pass
+
+    # ===== MODE LISTER =======================================================
+    if mode == "--lister":
+        ecrire({"type": "limites", "alarm": A_ALARME, "resource": A_RESOURCE})
+        try:
+            module, nom_mod = importer(f_cible)
+        except ERREURS_CONTROLEES:
+            return 0
+        except BaseException as e:
+            nom = type(e).__name__
+            genre = "non_testable" if nom in ("ImportError", "ModuleNotFoundError") else "crash"
+            ecrire({"fonction": "(chargement)", "type": genre,
+                    "detail": f"{nom}: {e}", "entree": "", "ligne": ligne_exacte(f_cible)})
+            return 0
+        liste = []
+        for nom, obj in vars(module).items():
+            if nom.startswith("_"):
+                continue
+            if inspect.isfunction(obj) and getattr(obj, "__module__", None) == nom_mod:
+                try:
+                    ligne = inspect.getsourcelines(obj)[1]
+                except (OSError, TypeError):
+                    ligne = None
+                liste.append({"nom": nom, "ligne": ligne, "n": nb_params(obj)})
+        ecrire({"type": "fonctions", "liste": liste})
         return 0
 
-    fonctions = []
-    for nom, obj in vars(module).items():
-        if nom.startswith("_"):
-            continue
-        if inspect.isfunction(obj) and getattr(obj, "__module__", None) == nom_mod:
-            fonctions.append((nom, obj))
-
+    # ===== MODE FONCTION =====================================================
+    nom_cible = mode.split(":", 1)[1] if ":" in mode else ""
+    try:
+        module, nom_mod = importer(f_cible)
+    except BaseException:
+        return 0
+    fonction = vars(module).get(nom_cible)
+    if not (fonction and inspect.isfunction(fonction)):
+        return 0
+    try:
+        ligne_def = inspect.getsourcelines(fonction)[1]
+    except (OSError, TypeError):
+        ligne_def = None
+    n = nb_params(fonction)
     rng = random.Random(graine)
 
-    # On prépare les infos de chaque fonction une seule fois.
-    infos = []
-    for nom, fonction in fonctions:
+    # --- Découverte ---
+    dejas = set()
+    graines_crash = []
+    for args in generer_appels(n, nb_essais, rng):
+        battre(nom_cible, "decouverte", " , ".join(apercu(a) for a in args), ligne_def)
+        _alarme(timeout)
         try:
-            ligne_def = inspect.getsourcelines(fonction)[1]
-        except (OSError, TypeError):
-            ligne_def = None
-        n_params, _ = _nb_params(fonction)
-        infos.append((nom, fonction, ligne_def, n_params))
+            fonction(*args)
+        except _Gel:
+            if "gel" not in dejas:
+                dejas.add("gel")
+                ecrire({"fonction": nom_cible, "type": "gel",
+                        "detail": "L'appel ne répond plus (délai dépassé).",
+                        "entree": " , ".join(apercu(a) for a in args), "ligne": ligne_def})
+        except BaseException as e:  # noqa: BLE001
+            verdict = classer(e)
+            if verdict is not None:
+                genre, detail = verdict
+                graines_crash.append(args)
+                cle = f"{genre}:{detail.split(':')[0]}"
+                if cle not in dejas:
+                    dejas.add(cle)
+                    ecrire({"fonction": nom_cible, "type": genre, "detail": detail,
+                            "entree": " , ".join(apercu(a) for a in args),
+                            "ligne": ligne_exacte(f_cible) or ligne_def,
+                            "trace": traceback.format_exc()[-400:] if genre == "crash" else ""})
+        finally:
+            _alarme(0)
+    calmer()
 
-    # Entrées qui ont cassé, par fonction (pour l'acharnement ensuite).
-    seeds_par_fonction: dict[str, tuple] = {}
-
-    # ===== PHASE 1 : DÉCOUVERTE sur TOUTES les fonctions d'abord =============
-    # (une passe rapide partout avant de s'acharner, pour ne rien manquer)
-    for nom, fonction, ligne_def, n_params in infos:
-        if temps_restant() <= 2:
-            break
-        dejas: set[str] = set()
-        graines_crash: list[tuple] = []
-        for args in generer_appels(n_params, nb_essais, rng):
-            if temps_restant() <= 2:
-                break
+    # --- Acharnement ---
+    if graines_crash:
+        fin = time.time() + escalade
+        variantes = set()
+        try:
+            minimal = reduire(fonction, graines_crash[0])
+        except Exception:
+            minimal = graines_crash[0]
+        seeds = list(graines_crash)
+        while time.time() < fin:
+            args = muter_args(rng.choice(seeds), rng)
+            battre(nom_cible, "acharnement", " , ".join(apercu(a) for a in args), ligne_def)
             _alarme(timeout)
             try:
                 fonction(*args)
+            except _Gel:
+                variantes.add("gel")
             except BaseException as e:  # noqa: BLE001
                 verdict = classer(e)
                 if verdict is not None:
-                    genre, detail = verdict
-                    lx = ligne_exacte(fichier_cible) or ligne_def
-                    cle = f"{genre}:{detail.split(':')[0]}"
-                    graines_crash.append(args)
-                    if cle not in dejas:
-                        dejas.add(cle)
-                        ecrire({
-                            "fonction": nom, "type": genre, "detail": detail,
-                            "entree": " , ".join(_apercu(a) for a in args),
-                            "ligne": lx,
-                            "trace": traceback.format_exc()[-400:] if genre == "crash" else "",
-                        })
+                    variantes.add(verdict[1].split(":")[0])
+                    seeds.append(args)
             finally:
                 _alarme(0)
-        if graines_crash:
-            seeds_par_fonction[nom] = (fonction, ligne_def, graines_crash)
-
-    # ===== PHASE 2 : ACHARNEMENT (budget partagé entre les failles) ==========
-    if seeds_par_fonction and temps_restant() > 3:
-        # On garde ~40 % du temps restant pour la résistance.
-        reserve = temps_restant() * (0.6 if faire_stress else 0.95)
-        par_faille = min(escalade_max, max(2.0, reserve / len(seeds_par_fonction)))
-        for nom, (fonction, ligne_def, graines_crash) in seeds_par_fonction.items():
-            if temps_restant() <= 3:
-                break
-            fin = time.time() + min(par_faille, temps_restant() - 2)
-            variantes = set()
-            gel_trouve = False
-            try:
-                minimal = reduire(fonction, graines_crash[0], timeout)
-            except Exception:
-                minimal = graines_crash[0]
-            seeds = list(graines_crash)
-            while time.time() < fin:
-                args = muter_args(rng.choice(seeds), rng)
-                _alarme(timeout)
-                try:
-                    fonction(*args)
-                except BaseException as e:  # noqa: BLE001
-                    verdict = classer(e)
-                    if verdict is not None:
-                        genre, detail = verdict
-                        if genre == "gel":
-                            gel_trouve = True
-                        variantes.add(detail.split(":")[0])
-                        seeds.append(args)
-                finally:
-                    _alarme(0)
-            ecrire({
-                "fonction": nom, "type": "acharnement",
+        calmer()
+        ecrire({"fonction": nom_cible, "type": "acharnement",
                 "detail": (f"En s'acharnant, l'araignée a trouvé {len(variantes)} "
-                           f"sorte(s) d'erreur autour de cette fonction"
-                           + (" (dont un GEL)" if gel_trouve else "") + "."),
-                "entree_minimale": " , ".join(_apercu(a) for a in minimal),
-                "ligne": ligne_def,
-                "gel": gel_trouve,
-            })
+                           "sorte(s) d'erreur autour de cette fonction."),
+                "entree_minimale": " , ".join(apercu(a) for a in minimal),
+                "ligne": ligne_def})
 
-    # ===== PHASE 3 : RÉSISTANCE sur toutes les fonctions =====================
-    if faire_stress:
-        for nom, fonction, ligne_def, n_params in infos:
-            if temps_restant() <= 3 or n_params < 1:
-                continue
-            temps_par_taille = {}
-            creve = False
-            for taille in (1000, 10000, 100000, 1000000):
-                if temps_restant() <= 3:
-                    break
-                args = ("A" * taille,) + tuple(1 for _ in range(n_params - 1))
-                _alarme(timeout)
-                t0 = time.time()
-                try:
-                    fonction(*args)
-                    temps_par_taille[taille] = time.time() - t0
-                except _Gel:
-                    creve = True
-                    temps_par_taille[taille] = float(timeout)
-                    break
-                except MemoryError:
-                    creve = True
-                    temps_par_taille[taille] = -1
-                    break
-                except BaseException:
-                    break
-                finally:
-                    _alarme(0)
-            tailles = sorted(temps_par_taille)
-            explose = any(
-                temps_par_taille[tailles[i - 1]] > 0
-                and temps_par_taille[tailles[i]] > max(0.01, temps_par_taille[tailles[i - 1]]) * 20
-                for i in range(1, len(tailles))
-            )
-            if creve or explose:
-                ecrire({
-                    "fonction": nom, "type": "resistance",
+    # --- Résistance ---
+    if faire_stress and n >= 1:
+        temps = {}
+        for taille in (1000, 10000, 100000, 1000000):
+            args = ("A" * taille,) + tuple(1 for _ in range(n - 1))
+            battre(nom_cible, "resistance", f"chaîne de {taille} caractères", ligne_def)
+            _alarme(timeout)
+            t0 = time.time()
+            try:
+                fonction(*args)
+                temps[taille] = time.time() - t0
+            except _Gel:
+                temps[taille] = float(timeout)  # trop lent → on arrête là
+                break
+            except MemoryError:
+                temps[taille] = -1
+                break
+            except BaseException:
+                break
+            finally:
+                _alarme(0)
+        calmer()
+        tailles = sorted(temps)
+        explose = any(
+            temps[tailles[i - 1]] > 0 and temps[tailles[i]] > max(0.01, temps[tailles[i - 1]]) * 20
+            for i in range(1, len(tailles))
+        )
+        creve = any(v < 0 for v in temps.values())
+        if creve or explose:
+            ecrire({"fonction": nom_cible, "type": "resistance",
                     "detail": ("La fonction s'écroule sous une grosse entrée "
-                               + ("(mémoire/gel)" if creve else "(le temps explose quand l'entrée grossit)")
+                               + ("(mémoire)" if creve else "(le temps explose quand l'entrée grossit)")
                                + " — risque de blocage si quelqu'un l'inonde."),
                     "ligne": ligne_def,
-                    "mesures": {str(k): round(v, 3) for k, v in temps_par_taille.items()},
-                })
+                    "mesures": {str(k): round(v, 3) for k, v in temps.items()}})
 
-    sortie.close()
+    out.close()
     return 0
 
 

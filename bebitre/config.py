@@ -92,6 +92,17 @@ class ConfigBebitre:
     # Nombre de fichiers attaqués en parallèle (2 cœurs par défaut).
     parallele: int = 2
 
+    # Temps maximum (secondes) pour UNE étape ; None = pas de limite.
+    # Quand il est atteint, on garde ce qui a déjà été trouvé (morceau 6).
+    budget_etape: float | None = None
+
+    # Dossiers supplémentaires à exclure (ex. "externe", "build") (morceau 6).
+    exclure: tuple[str, ...] = ()
+
+    # Fonction appelée avec le chemin du fichier en cours (progression).
+    # Réglée au moment de l'exécution ; pas sérialisable.
+    sur_fichier: object = None
+
     # Graine aléatoire : même graine = mêmes attaques (pour rejouer un crash).
     graine: int = 1994
 
