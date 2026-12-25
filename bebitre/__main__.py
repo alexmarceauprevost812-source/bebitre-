@@ -16,6 +16,11 @@ La veille (elle se lance toute seule à chaque enregistrement Git) :
     bebitre carte                écrire un modèle de carte du projet, à remplir
     bebitre langages             la liste exacte des langages lus
 
+Le deuxième regard (une IA LOCALE relit les alertes ; 127.0.0.1 seulement) :
+    python -m bebitre . --sans-attaque --ia qwen2.5-coder:7b
+    bebitre examen --ia qwen2.5-coder:7b                      (il passe l'examen de l'école)
+    bebitre banc /chemin/vers/LexCore --ia qwen2.5-coder:7b   (son score sur les 41 alertes de LexCore)
+
 Codes de sortie (pas de faux ✅) :
     0  audit complet
     2  mauvaise commande ou dossier refusé
@@ -76,6 +81,14 @@ def _parser() -> argparse.ArgumentParser:
                    help="Raccourci : ne fait pas l'étape 3 (aucune exécution de code).")
     p.add_argument("--sans-carte", action="store_true",
                    help="Ne pas suivre la carte du projet (.bebitre/carte.md).")
+    p.add_argument("--ia", default=None, metavar="MODÈLE",
+                   help="Deuxième regard : un modèle LOCAL (Ollama ou llama.cpp) relit les "
+                        "alertes de l'étape 2 et donne un avis. Sans cette option : comme avant.")
+    p.add_argument("--ia-adresse", default="http://127.0.0.1:11434",
+                   help="Adresse du serveur local. 127.0.0.1 seulement (défaut : Ollama, port 11434 ; "
+                        "llama.cpp : http://127.0.0.1:8080).")
+    p.add_argument("--ia-delai", type=float, default=60.0,
+                   help="Secondes maximum pour UN avis de l'IA (défaut 60).")
     p.add_argument("--silencieux", action="store_true",
                    help="N'affiche pas le fichier en cours.")
     p.add_argument("--graine", type=int, default=1994,
@@ -137,6 +150,7 @@ COMMANDES = {
     "--off": "desinstaller", "off": "desinstaller",
     "veille": "veille", "carte": "carte", "mode": "mode", "accepter": "accepter",
     "etat": "etat", "état": "etat", "-etat": "etat", "statut": "etat", "langages": "langages",
+    "banc": "banc", "examen": "examen",
 }
 
 
@@ -171,6 +185,20 @@ def _commande(argv: list[str]) -> int:
         a = p.parse_args(reste)
         projet = a.arguments[0] if len(a.arguments) > 1 else "."
         return veille.accepter(projet, a.arguments[-1], a.raison)
+    if nom == "banc":
+        p.add_argument("projet", help="Le dossier de LexCore (le banc est fait de ses 41 alertes).")
+        p.add_argument("--ia", required=True, metavar="MODÈLE")
+        p.add_argument("--ia-adresse", default="http://127.0.0.1:11434")
+        p.add_argument("--ia-delai", type=float, default=60.0)
+        a = p.parse_args(reste)
+        return _banc(a)
+    if nom == "examen":
+        p.add_argument("projet", nargs="?", default=".")
+        p.add_argument("--ia", required=True, metavar="MODÈLE")
+        p.add_argument("--ia-adresse", default="http://127.0.0.1:11434")
+        p.add_argument("--ia-delai", type=float, default=60.0)
+        a = p.parse_args(reste)
+        return _examen(a)
     if nom == "langages":
         from .etapes.lecture_motifs import tableau_langages
         print("\n  Ce que Bébitre sait lire (étape 2). Tout le reste n'est PAS analysé.\n")
@@ -185,6 +213,67 @@ def _commande(argv: list[str]) -> int:
     if nom == "carte":
         return veille.ecrire_carte(a.projet)
     return veille.etat(a.projet)
+
+
+def _examen(a) -> int:
+    """bebitre examen [projet] --ia <modèle> : le modèle (re)passe l'examen de
+    l'école maintenant. 0 = reçu, 1 = sous la note de passage, 3 = impossible."""
+    from . import ecole_ia, ia
+    ecole = ecole_ia.charger()
+    try:
+        serveur = ia.Serveur(a.ia_adresse, a.ia, ConfigBebitre(racine=a.projet).graine, a.ia_delai)
+        serveur.avant = ecole.messages()
+        serveur.reconnaitre()
+        resultat = ecole_ia.passer_examen(serveur, ecole)
+    except ia.AdresseRefusee as e:
+        print(f"⛔  {e}")
+        return 2
+    except ia.ServeurMuet as e:
+        print(f"⚠️  Le serveur local ne répond pas ({e}). Examen impossible : aucune note.")
+        return 3
+    print(f"\n  Examen de l'école — modèle « {a.ia} » — école {ecole.empreinte} "
+          f"({len(ecole.lecons)} leçons)\n")
+    for d in resultat["detail"]:
+        print(f"    {'✅' if d['point'] else '❌'} {d['cas']:32} attendu « {d['attendu']} » → "
+              f"« {d['repondu']} »" + ("" if d["point"] else f"   ({d['commentaire']})"))
+    for probleme in ecole.problemes:
+        print(f"    ⚠️  École : {probleme}.")
+    print(f"\n  {ecole_ia.phrase_de_note(resultat)}")
+    print("  → " + ("REÇU : Bébitre lui demandera son avis." if resultat["passe"]
+                    else "SOUS LA NOTE DE PASSAGE : Bébitre travaillera sans lui."))
+    garde = ecole_ia.garder_note(Path(a.projet).resolve() / ".bebitre", resultat)
+    print("  Note gardée dans .bebitre/examen_ia.json." if garde else "  (note non gardée : dossier pas inscriptible)")
+    return 0 if resultat["passe"] else 1
+
+
+def _banc(a) -> int:
+    """bebitre banc <LexCore> --ia <modèle> : le modèle passe sur des alertes
+    dont on connaît la réponse. 0 = accepté, 1 = refusé, 3 = banc impossible."""
+    from . import banc, ia
+    progression = _Progression(actif=True)
+    try:
+        bilan = banc.passer_le_banc(a.projet, a.ia, a.ia_adresse, a.ia_delai, progres=progression)
+    except ia.AdresseRefusee as e:
+        print(f"⛔  {e}")
+        return 2
+    except ValueError as e:                # dossier refusé
+        print(f"⛔  {e}")
+        return 2
+    except ia.ServeurMuet as e:
+        print(f"⚠️  Le serveur local ne répond pas ({e}). Banc impossible : aucun score.")
+        return 3
+    progression.fin_ligne()
+    texte = banc.texte_du_bilan(bilan)
+    print(texte)
+    try:
+        dossier = Path(a.projet).resolve() / ".bebitre"
+        dossier.mkdir(parents=True, exist_ok=True)
+        (dossier / "banc_ia.md").write_text("```\n" + texte + "\n```\n", encoding="utf-8")
+    except OSError:
+        pass
+    if bilan["refuse"]:
+        return 1
+    return 0 if bilan["valide"] else 3
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -222,8 +311,16 @@ def main(argv: list[str] | None = None) -> int:
         graine=args.graine,
         dossier_rapports=Path(args.rapports) if args.rapports else None,
         sans_carte=args.sans_carte,
+        ia=args.ia, ia_adresse=args.ia_adresse, ia_delai=args.ia_delai,
         sur_fichier=progression,
     )
+    if cfg.ia:
+        from . import ia
+        try:
+            ia.adresse_locale(cfg.ia_adresse)
+        except ia.AdresseRefusee as e:
+            print(f"⛔  {e}")
+            return 2
 
     try:
         cfg.verifier_portee()
@@ -256,6 +353,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Exclus : {', '.join(cfg.exclure)}")
     if cfg.budget_etape:
         print(f"Temps max par étape : {int(cfg.budget_etape)} s")
+    if cfg.ia:
+        print(f"IA locale : {cfg.ia} sur {cfg.ia_adresse} (un avis, pas une preuve)")
     print()
 
     resultat = auditer(cfg, sur_etape=sur_etape, apres_etape=sauvegarder)

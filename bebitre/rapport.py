@@ -36,7 +36,7 @@ EMOJI = {
 }
 
 # Étapes « de contexte » : montrées dans leur propre section, pas dans le détail.
-ETAPES_CONTEXTE = {"recon", "couverture", "carte"}
+ETAPES_CONTEXTE = {"recon", "couverture", "carte", "ia"}
 
 
 def section_carte(trouvailles: list[Trouvaille]) -> list[str]:
@@ -79,6 +79,90 @@ def section_carte(trouvailles: list[Trouvaille]) -> list[str]:
     for note in e.get("notes", []):
         L.append(f"- Note : {note}")
     L.append("")
+    return L
+
+
+def _avis_court(t: Trouvaille) -> str:
+    """L'avis de l'IA pour UNE alerte, en quelques mots (colonne du tableau)."""
+    a = t.extra.get("ia")
+    if not a:
+        return "pas demandé"
+    if a.get("rejete"):
+        return "je ne sais pas (réponse rejetée)"
+    return a["avis"]
+
+
+def _detail_filtre(trouvailles: list[Trouvaille]) -> list[Trouvaille]:
+    """Les trouvailles montrées dans le détail, dans l'ordre du rapport : du
+    plus grave au moins grave, puis — plus bas, jamais effacées — celles que
+    l'IA locale a jugées « fausses ». Une CRITIQUE ne descend jamais."""
+    from .ia import ordre_du_rapport
+    detail = [t for t in trouvailles
+              if t.etape not in ETAPES_CONTEXTE
+              and not t.extra.get("muette")
+              and not (t.etape == "balayage" and t.categorie == "Bilan du balayage")
+              and t.categorie != "Limites actives pendant les attaques"]
+    haut, bas = ordre_du_rapport(detail)
+    return haut + bas
+
+
+def section_ia(trouvailles: list[Trouvaille]) -> list[str]:
+    """Le deuxième regard de l'IA locale : qui a parlé, combien d'avis rejetés,
+    et les deux colonnes côte à côte — « motif trouvé » et « avis IA »."""
+    from .ia import PHRASE
+    n = next((t for t in trouvailles if t.etape == "ia"), None)
+    if n is None:
+        return []
+    e = n.extra
+    L = ["## 🤖 Deuxième regard — IA locale", ""]
+    ecole, examen = e.get("ecole") or {}, e.get("examen") or {}
+    def lignes_ecole() -> list[str]:
+        sortie = []
+        if examen:
+            sortie.append(f"- **Note à l'examen : {examen['note']}/{examen['sur']}**"
+                          + (f" — {examen['graves']} faute(s) grave(s)" if examen.get("graves") else "")
+                          + f" (passé le {examen.get('date')}"
+                          + (", à l'instant" if examen.get("repasse") else "")
+                          + f" ; école `{ecole.get('empreinte')}`, {ecole.get('lecons', 0)} leçon(s)).")
+        for probleme in ecole.get("problemes", []):
+            sortie.append(f"- ⚠️ École : {probleme}.")
+        return sortie
+
+    if e.get("etat") != "ok":
+        return L + [f"⚠️ {n.description}", ""] + lignes_ecole() + [""]
+    L.append(f"- Modèle : **{e.get('modele')}** · serveur local `{e.get('adresse')}` "
+             f"({'Ollama' if e.get('serveur') == 'ollama' else 'llama.cpp'}) · rien n'est sorti du PC.")
+    L.append(f"- Alertes relues : **{e.get('relues', 0)}** sur {e.get('alertes', 0)} — "
+             f"{e.get('vraies', 0)} « vraie », {e.get('fausses', 0)} « fausse », "
+             f"{e.get('nsp', 0)} « je ne sais pas ».")
+    L.append(f"- **Avis rejetés : {e.get('rejets', 0)}** (réponse mal formée ou ligne de preuve "
+             "qui n'existe pas) — comptés comme « je ne sais pas »."
+             + ("" if not e.get("rejets_detail") else " Raisons : "
+                + " ; ".join(f"{k} ×{v}" for k, v in e["rejets_detail"].items()) + "."))
+    if e.get("non_demandes"):
+        L.append(f"- ⚠️ {e['non_demandes']} alerte(s) SANS avis"
+                 + (f" : {e['arret']}" if e.get("arret") else "") + ".")
+    if e.get("en_partie"):
+        L.append(f"- {e['en_partie']} avis donnés sur du code montré en partie (fonction trop "
+                 "longue, ou pas de fonction autour).")
+    L.extend(lignes_ecole())
+    L.append(f"- **{PHRASE}** L'IA n'a rien trouvé toute seule et n'a fait taire aucune alerte : "
+             "celles qu'elle juge « fausses » sont plus bas dans le détail, à vérifier à l'œil. "
+             "Les commentaires du code ne lui sont pas montrés.")
+    L.append("")
+    relues = [t for t in _detail_filtre(trouvailles) if t.etape == "defenses" and t.fichier]
+    if relues:
+        L += ["| Gravité | Où | Motif trouvé | Avis IA | Ligne de preuve | Ce que dit le modèle |",
+              "|---|---|---|---|---|---|"]
+        for t in relues[:300]:
+            a = t.extra.get("ia") or {}
+            preuve = str(a["ligne_preuve"]) if a.get("ligne_preuve") else "—"
+            dit = a.get("raison") or (a.get("rejete") or "")
+            L.append(f"| {EMOJI[t.gravite]} {t.gravite} | `{t.fichier}:{t.ligne or '?'}` | "
+                     f"{t.categorie.replace('|', '/')} | **{_avis_court(t)}** | {preuve} | {dit} |")
+        if len(relues) > 300:
+            L.append(f"| … | | {len(relues) - 300} autre(s), dans le JSON | | | |")
+        L.append("")
     return L
 
 
@@ -191,6 +275,9 @@ def construire_markdown(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> st
     # -- La carte du projet (en haut : rien de sauté ne doit passer inaperçu) --
     L.extend(section_carte(trouvailles))
 
+    # -- Le deuxième regard de l'IA locale (modèle, avis rejetés, deux colonnes) --
+    L.extend(section_ia(trouvailles))
+
     # -- Ce qui a été regardé ---------------------------------------------
     L.append("## Ce que l'araignée a regardé (et pas regardé)")
     L.append("")
@@ -262,19 +349,24 @@ def construire_markdown(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> st
         L.append("")
 
     # -- Détail ------------------------------------------------------------
-    detail = [t for t in trouvailles
-              if t.etape not in ETAPES_CONTEXTE
-              and not t.extra.get("muette")
-              and not (t.etape == "balayage" and t.categorie == "Bilan du balayage")
-              and t.categorie != "Limites actives pendant les attaques"]
+    detail = _detail_filtre(trouvailles)
     if detail:
+        from .ia import ordre_du_rapport
+        nb_haut = len(ordre_du_rapport(detail)[0])
         L.append("## Détail des trouvailles")
         L.append("")
         grav_courante = None
         for i, t in enumerate(detail, start=1):
+            if i == nb_haut + 1:
+                grav_courante = None
+                L.append("### ⬇️ Jugées « fausses » par l'IA locale — gardées, à vérifier à l'œil")
+                L.append("")
+                L.append("Ces alertes ne sont PAS effacées. Un avis d'IA n'est pas une preuve : "
+                         "regarde la ligne de preuve donnée avant d'y croire.")
+                L.append("")
             if t.gravite != grav_courante:
                 grav_courante = t.gravite
-                L.append(f"### {EMOJI[t.gravite]} {t.gravite}")
+                L.append(f"{'####' if i > nb_haut else '###'} {EMOJI[t.gravite]} {t.gravite}")
                 L.append("")
             titre = t.categorie
             if t.fichier:
@@ -289,6 +381,15 @@ def construire_markdown(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> st
                 L.append(f"- *Réparation :* {t.reparation}")
             if t.extra.get("carte"):
                 L.append(f"- *Carte :* {t.extra['carte']} (avant : {t.extra.get('gravite_avant', '?')})")
+            a = t.extra.get("ia")
+            if a and a.get("rejete"):
+                L.append(f"- *Avis IA ({a.get('modele')}) :* réponse REJETÉE ({a['rejete']}) → "
+                         "comptée « je ne sais pas »")
+            elif a:
+                L.append(f"- *Avis IA ({a.get('modele')}) :* **{a['avis']}**"
+                         + (f" — ligne de preuve : {a['ligne_preuve']}" if a.get("ligne_preuve") else "")
+                         + (f" — « {a['raison']} »" if a.get("raison") else "")
+                         + f" (vu : {a.get('vu', '?')}). Un avis, pas une preuve.")
             if t.preuve:
                 preuve = t.preuve if len(t.preuve) < 500 else t.preuve[:500] + "…"
                 L.append("- *Preuve :*")
@@ -329,6 +430,7 @@ def construire_json(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> str:
         "lus_par_motifs": b["par_motifs_detail"],
         "appels_tus": b["tus_detail"],
         "carte": next((t.extra for t in trouvailles if t.etape == "carte"), None),
+        "ia": next((dict(t.extra, note=t.description) for t in trouvailles if t.etape == "ia"), None),
         "resume": compter_par_gravite(failles_reelles(trouvailles)),
         "trouvailles": [t.to_dict() for t in trouvailles],
     }
@@ -372,6 +474,9 @@ def resume_terminal(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> str:
     for grav in (GRAVITE_CRITIQUE, GRAVITE_HAUTE, GRAVITE_MOYENNE, GRAVITE_BASSE):
         if compte.get(grav):
             L.append(f"  {EMOJI[grav]} {grav:9} : {compte[grav]}")
+    n = next((t for t in trouvailles if t.etape == "ia"), None)
+    if n is not None:
+        L.append("  🤖 " + n.description)
     L.append("-" * 44)
     L.append(phrase)
     if reelles:

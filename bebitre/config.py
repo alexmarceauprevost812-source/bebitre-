@@ -106,6 +106,14 @@ class ConfigBebitre:
     # Ne pas suivre la carte du projet (.bebitre/carte.md), même si elle existe.
     sans_carte: bool = False
 
+    # Bébitre-IA : le nom d'un modèle local (Ollama ou llama.cpp) qui relit les
+    # alertes de l'étape 2 et donne un avis. None = pas d'IA, comme avant.
+    ia: str | None = None
+    # Adresse du serveur local. 127.0.0.1 seulement : toute autre est refusée.
+    ia_adresse: str = "http://127.0.0.1:11434"
+    # Secondes maximum pour UN avis.
+    ia_delai: float = 60.0
+
     # Fonction appelée avec le chemin du fichier en cours (progression).
     # Réglée au moment de l'exécution ; pas sérialisable.
     sur_fichier: object = None

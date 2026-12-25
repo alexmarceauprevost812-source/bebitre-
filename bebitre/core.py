@@ -173,7 +173,32 @@ def auditer(
             apres_etape(resultat)
 
     _suivre_la_carte(cfg, resultat)
+    _deuxieme_regard(cfg, resultat, sur_etape, apres_etape)
     return resultat
+
+
+def _deuxieme_regard(cfg: ConfigBebitre, resultat: "ResultatAudit", sur_etape, apres_etape) -> None:
+    """Bébitre-IA : un modèle LOCAL relit les alertes de l'étape 2 et donne un
+    avis. Sans l'option --ia : ne fait rien. Ne fait jamais tomber l'audit."""
+    if not getattr(cfg, "ia", None) or 2 not in cfg.etapes:
+        return
+    from . import ia
+    if sur_etape:
+        sur_etape(0, f"Deuxième regard : IA locale « {cfg.ia} »")
+    try:
+        note = ia.passer(cfg, resultat.trouvailles)
+    except KeyboardInterrupt:
+        note = ia._note("arrete", "Le deuxième regard de l'IA a été arrêté à la main. "
+                                  "L'audit lui-même était terminé.",
+                        modele=cfg.ia, adresse=cfg.ia_adresse)
+    except Exception as e:      # l'IA est un plus : elle ne casse jamais le reste
+        note = ia._note("panne", f"Le deuxième regard de l'IA a planté ({type(e).__name__} : {e}). "
+                                 "L'audit a continué sans lui.",
+                        modele=cfg.ia, adresse=cfg.ia_adresse)
+    if note is not None:
+        resultat.trouvailles.append(note)
+    if apres_etape:
+        apres_etape(resultat)
 
 
 def _suivre_la_carte(cfg: ConfigBebitre, resultat: "ResultatAudit") -> None:
