@@ -1,1 +1,120 @@
-# bebitre-
+# 🪲 Bébitre
+
+**Un arbitre dans ton code.**
+
+Bébitre est une bébitte qui rampe dans tes projets : elle trouve les secrets
+et les failles, puis elle **attaque pour vrai** pour trouver où ça casse ou où
+ça gèle — pour que tu puisses solidifier ton projet *avant* qu'il parte au
+monde.
+
+C'est un outil **légitime d'audit de sécurité**. Il travaille sur **TES
+projets à toi**, pour trouver les failles et les **réparer**, jamais pour
+fabriquer une arme réutilisable ailleurs.
+
+> Produit du Québec 🪲
+
+---
+
+## Les 4 étapes
+
+Bébitre fait son travail en 4 étapes, dans l'ordre :
+
+### 1. 🔑 Secrets
+Fouille le code **et l'historique Git** pour trouver tout ce qui ne devrait
+pas s'y trouver : clés API, jetons (GitHub, Stripe, Supabase…), mots de passe
+en dur, clés privées, fichiers `.env` oubliés. Les secrets sont **masqués**
+dans le rapport.
+
+### 2. 🛡️ Carte des défenses
+Lit le projet et dresse la carte de ses protections — et surtout de ses
+**trous** : `eval`, `os.system`, `shell=True`, `pickle`, hachage faible,
+`verify=False`, SQL assemblé à la main, erreurs avalées… C'est la carte qu'on
+donne à l'étape 3 pour savoir où frapper.
+
+### 3. 💥 Vraies attaques (fuzzing)
+Ne lit plus seulement le code : le **brasse**. Envoie des milliers d'entrées
+méchantes (vides, trop longues, mauvais type, valeurs folles, imbrications
+profondes…) aux fonctions du projet pour trouver ce qui **plante** (crash) ou
+ce qui **fige** (gel / jam). Tout tourne :
+- sur une **copie** du projet (bac à sable), jamais sur l'original ;
+- dans des sous-processus **isolés** avec des limites de mémoire et de temps.
+
+### 4. 📄 Rapport (red team)
+Rassemble tout, **trie du plus grave au moins grave**, pointe les **points
+chauds** (les fichiers à réparer en premier), et pour chaque faille : le
+fichier, la ligne, ce qui ne va pas, et **comment réparer**.
+
+---
+
+## Comment l'utiliser
+
+### En ligne de commande
+
+```bash
+# Audit complet d'un projet
+python -m bebitre /chemin/vers/LexCore
+
+# Juste les secrets et la carte des défenses (ne lance aucune attaque)
+python -m bebitre /chemin/vers/LexCore --etapes 1,2
+
+# Fuzzing plus poussé
+python -m bebitre /chemin/vers/LexCore --essais 150
+
+# Sans l'étape 3 (aucune exécution de code)
+python -m bebitre /chemin/vers/LexCore --sans-attaque
+```
+
+Les rapports sont écrits dans `<projet>/.bebitre/` (Markdown + JSON).
+
+### Depuis l'app Claude (comme 3-2-1-action)
+
+Bébitre peut se brancher dans Claude comme serveur MCP. Tu dis
+« Bébitre, scanne LexCore » et Claude lance l'outil lui-même.
+Voir **[MCP.md](MCP.md)** pour la configuration.
+
+### Essaie-le tout de suite
+
+Un projet-test volontairement plein de failles est fourni :
+
+```bash
+python -m bebitre exemples/projet_test --etapes 1,2
+```
+
+---
+
+## Les règles de l'outil (garde-fous)
+
+Ces règles sont codées dans Bébitre, pas juste écrites ici :
+
+- **Tes projets seulement.** Bébitre refuse d'auditer un dossier système ou ta
+  maison au complet. Il reste dans la racine que tu lui donnes.
+- **Trouver pour réparer.** Il repère et explique les failles ; il ne fabrique
+  pas d'attaque prête à réutiliser contre d'autres.
+- **Bac à sable obligatoire.** L'étape 3 exécute le code du projet : elle le
+  fait toujours sur une **copie** jetable, jamais sur ton vrai projet.
+
+⚠️ L'étape 3 **exécute** le code du projet. Ne la lance que sur **tes** projets,
+dans un environnement que tu peux jeter.
+
+---
+
+## À savoir
+
+- **Si une vraie clé sort :** l'effacer du code **ne suffit pas** — elle reste
+  dans l'historique Git. Il faut la **révoquer** chez le fournisseur et en
+  générer une nouvelle.
+- **Un scan ne trouve pas tout.** Bébitre attrape les problèmes connus ; une
+  relecture du code à côté attrape les erreurs de logique.
+
+---
+
+## État du projet
+
+- ✅ Étape 1 — Secrets (code + historique Git)
+- ✅ Étape 2 — Carte des défenses (Python en profondeur via AST, autres langages par motifs)
+- ✅ Étape 3 — Fuzzing des fonctions **Python** (crashs + gels, en bac à sable)
+- ✅ Étape 4 — Rapport trié + points chauds (Markdown + JSON)
+- 🔜 À venir — Fuzzing du **C** et d'un vrai noyau, fuzzing des classes/objets,
+  attaques réseau sur les apps qui tournent, APK Android.
+
+Bébitre v0.1.0 — un début solide à faire grandir.
