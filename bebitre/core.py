@@ -84,6 +84,7 @@ def auditer(
                         "comptent, rends-les lisibles (ex. un lien WSL cassé sous "
                         "Windows) et relance."),
             preuve=("Fichiers sautés : " + apercu) if bal.sautes else "",
+            extra={"lus": bal.lus, "sautes": len(bal.sautes), "binaires": bal.nb_binaires},
         ))
         if bal.lus == 0:
             resultat.zero_lu = True

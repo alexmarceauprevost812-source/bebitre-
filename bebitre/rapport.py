@@ -1,13 +1,13 @@
 """
 Bébitre — ÉTAPE 4 : RAPPORT (red team)
 
-But : rassembler tout ce que les étapes 1 à 3 ont trouvé, trier du plus grave
-au moins grave, et écrire un rapport clair : pour chaque faille, le fichier,
-la ligne, ce qui ne va pas, et comment réparer.
+But : rassembler tout ce que les étapes ont trouvé, trier du plus grave au
+moins grave, et écrire un rapport clair : pour chaque faille, le fichier, la
+ligne, ce qui ne va pas, et comment réparer.
 
-Le côté « red team » : on croise la carte des défenses (étape 2) avec les
-plantages réels (étape 3). Là où un trou de défense ET un crash tombent sur le
-même fichier, c'est le point le plus payant à solidifier en premier.
+Règle d'or du rapport : PAS DE FAUX CALME. Il dit toujours ce qui a été
+regardé et ce qui ne l'a pas été. « Aucune faille » n'est un feu vert que si
+tout le code a vraiment été lu — sinon, pas de 🎉.
 """
 
 from __future__ import annotations
@@ -35,32 +35,84 @@ EMOJI = {
     GRAVITE_INFO: "⚪",
 }
 
+# Étapes « de contexte » : montrées dans leur propre section, pas dans le détail.
+ETAPES_CONTEXTE = {"recon", "couverture"}
+
+
+def bilan(trouvailles: list[Trouvaille]) -> dict:
+    """Ce qui a été regardé / pas regardé, tiré des trouvailles de contexte."""
+    b = {
+        "lus": None, "sautes": 0, "binaires": 0,
+        "analyses": {}, "non_analyses": {},
+        "non_fiable": [], "partiel": [],
+    }
+    for t in trouvailles:
+        if t.etape == "balayage" and t.categorie == "Bilan du balayage":
+            b["lus"] = t.extra.get("lus")
+            b["sautes"] = t.extra.get("sautes", 0)
+            b["binaires"] = t.extra.get("binaires", 0)
+        elif t.etape == "couverture":
+            b["analyses"] = t.extra.get("analyses", {})
+            b["non_analyses"] = t.extra.get("non_analyses", {})
+        if "AUCUN FICHIER LU" in t.categorie or "interrompue" in t.categorie:
+            b["non_fiable"].append(t)
+        if "temps max" in t.categorie:
+            b["partiel"].append(t)
+    b["nb_non_analyses"] = sum(b["non_analyses"].values())
+    return b
+
+
+def failles_reelles(trouvailles: list[Trouvaille]) -> list[Trouvaille]:
+    return [t for t in trouvailles if t.gravite != GRAVITE_INFO]
+
+
+def verdict(trouvailles: list[Trouvaille]) -> tuple[str, bool]:
+    """Une phrase honnête + vrai seulement si c'est un vrai feu vert."""
+    b = bilan(trouvailles)
+    reelles = failles_reelles(trouvailles)
+    if b["non_fiable"]:
+        return ("RÉSULTAT NON FIABLE — une étape s'est interrompue ou rien n'a été lu. "
+                "Ne te fie pas à ce rapport.", False)
+    reserves = []
+    if b["partiel"]:
+        reserves.append("l'audit a été arrêté par le temps maximum (résultat partiel)")
+    if b["nb_non_analyses"]:
+        detail = ", ".join(f"{n} {e}" for e, n in
+                           sorted(b["non_analyses"].items(), key=lambda x: -x[1]))
+        reserves.append(f"{b['nb_non_analyses']} fichier(s) de code n'ont PAS été analysés "
+                        f"({detail}) — langage que Bébitre ne sait pas lire")
+    if b["sautes"]:
+        reserves.append(f"{b['sautes']} fichier(s) ont été sautés (illisibles ou trop gros)")
+    if reelles:
+        base = f"{len(reelles)} problème(s) trouvé(s)."
+        if reserves:
+            return (base + " Attention, ce n'est pas tout le portrait : " + " ; ".join(reserves) + ".", False)
+        return (base, False)
+    if reserves:
+        return ("Aucune faille trouvée DANS CE QUI A ÉTÉ ANALYSÉ — ce n'est PAS un feu vert : "
+                + " ; ".join(reserves) + ".", False)
+    return ("Aucun problème trouvé avec les tests faits. 🎉 (Un scan ne trouve pas tout.)", True)
+
 
 def _points_chauds(trouvailles: list[Trouvaille]) -> list[tuple[str, int, int]]:
-    """
-    Les fichiers où se concentrent le plus de problèmes graves.
-    Retourne [(fichier, nb_total, score_gravite), ...] trié.
-    """
     par_fichier: dict[str, list[Trouvaille]] = {}
     for t in trouvailles:
-        if not t.fichier:
-            continue
-        par_fichier.setdefault(t.fichier, []).append(t)
-
+        if t.fichier:
+            par_fichier.setdefault(t.fichier, []).append(t)
     poids = {GRAVITE_CRITIQUE: 5, GRAVITE_HAUTE: 3, GRAVITE_MOYENNE: 2,
              GRAVITE_BASSE: 1, GRAVITE_INFO: 0}
-    classement = []
-    for fichier, items in par_fichier.items():
-        score = sum(poids.get(t.gravite, 0) for t in items)
-        classement.append((fichier, len(items), score))
+    classement = [(f, len(items), sum(poids.get(t.gravite, 0) for t in items))
+                  for f, items in par_fichier.items()]
     classement.sort(key=lambda x: (-x[2], -x[1]))
     return classement
 
 
 def construire_markdown(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> str:
     trouvailles = trier(trouvailles)
-    compte = compter_par_gravite(trouvailles)
     maintenant = _dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+    b = bilan(trouvailles)
+    phrase, feu_vert = verdict(trouvailles)
+    reelles = failles_reelles(trouvailles)
 
     L: list[str] = []
     L.append("# 🕷️ Rapport Bébitre")
@@ -68,34 +120,52 @@ def construire_markdown(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> st
     L.append(f"**Projet audité :** `{cfg.racine}`  ")
     L.append(f"**Date :** {maintenant}  ")
     L.append(f"**Étapes exécutées :** {', '.join(str(e) for e in cfg.etapes)}")
+    if cfg.exclure:
+        L.append(f"  \n**Dossiers exclus à ta demande :** {', '.join(cfg.exclure)}")
     L.append("")
 
-    # Bandeau de fiabilité : on refuse le faux calme.
-    non_fiable = [t for t in trouvailles
-                  if "AUCUN FICHIER LU" in t.categorie or "interrompue" in t.categorie]
-    if non_fiable:
-        L.append("> ⚠️ **RÉSULTAT NON FIABLE.** " +
-                 " ".join(t.description for t in non_fiable))
+    # -- Verdict honnête ---------------------------------------------------
+    L.append("## Verdict")
+    L.append("")
+    L.append(("✅ " if feu_vert else "⚠️ " if not reelles or b["non_fiable"] else "") + phrase)
+    L.append("")
+
+    # -- Ce qui a été regardé ---------------------------------------------
+    L.append("## Ce que l'araignée a regardé (et pas regardé)")
+    L.append("")
+    if b["lus"] is not None:
+        L.append(f"- Fichiers texte lus : **{b['lus']}** · sautés : **{b['sautes']}** · "
+                 f"binaires ignorés : {b['binaires']}")
+    if b["analyses"] or b["non_analyses"]:
+        ana = ", ".join(f"{n} {e}" for e, n in sorted(b["analyses"].items(), key=lambda x: -x[1])) or "aucun"
+        L.append(f"- Code analysé par l'étape 2 : {ana}")
+        if b["nb_non_analyses"]:
+            non = ", ".join(f"{n} {e}" for e, n in sorted(b["non_analyses"].items(), key=lambda x: -x[1]))
+            L.append(f"- **Code NON analysé (langage non pris en charge) : {non}** — "
+                     "pour ces fichiers, Bébitre ne peut rien dire.")
+    for t in trouvailles:
+        if t.etape == "balayage" and t.categorie == "Bilan du balayage" and t.preuve:
+            L.append(f"- {t.preuve}")
+        if t.categorie == "Limites actives pendant les attaques":
+            L.append(f"- Limites actives pendant les attaques : {t.preuve}")
+    L.append("")
+
+    # -- Résumé chiffré ----------------------------------------------------
+    compte = compter_par_gravite(reelles)
+    if reelles:
+        L.append("## Résumé")
         L.append("")
-
-    # -- Résumé ------------------------------------------------------------
-    L.append("## Résumé")
-    L.append("")
-    if not trouvailles:
-        L.append("Aucun problème trouvé. 🎉 (Ça ne veut pas dire zéro faille — "
-                 "ça veut dire que Bébitre n'en a pas vu avec les tests faits.)")
-    else:
         L.append("| Gravité | Nombre |")
         L.append("|---|---|")
-        for grav in (GRAVITE_CRITIQUE, GRAVITE_HAUTE, GRAVITE_MOYENNE, GRAVITE_BASSE, GRAVITE_INFO):
+        for grav in (GRAVITE_CRITIQUE, GRAVITE_HAUTE, GRAVITE_MOYENNE, GRAVITE_BASSE):
             if compte.get(grav):
                 L.append(f"| {EMOJI[grav]} {grav} | {compte[grav]} |")
-    L.append("")
+        L.append("")
 
-    # -- Reconnaissance (le flow intelligent) ------------------------------
+    # -- Reconnaissance ----------------------------------------------------
     recon = [t for t in trouvailles if t.etape == "recon"]
     if recon:
-        L.append("## 🕷️ Reconnaissance — ce que l'araignée a vu")
+        L.append("## 🕷️ Reconnaissance — le plan d'attaque")
         L.append("")
         for t in recon:
             if t.description:
@@ -104,71 +174,82 @@ def construire_markdown(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> st
                 L.append("")
                 L.append(f"> {t.preuve}")
         L.append("")
-    # On retire la recon du détail (déjà montrée ici).
-    trouvailles = [t for t in trouvailles if t.etape != "recon"]
 
-    # -- Points chauds (red team) -----------------------------------------
-    chauds = _points_chauds([t for t in trouvailles if t.gravite != GRAVITE_INFO])
+    # -- Points chauds -----------------------------------------------------
+    chauds = _points_chauds(reelles)
     if chauds:
         L.append("## 🎯 Où frapper en premier (points chauds)")
         L.append("")
         L.append("Les fichiers qui cumulent le plus de problèmes graves. "
                  "Commence ta réparation par ceux-là.")
         L.append("")
-        for fichier, nb, score in chauds[:5]:
+        for fichier, nb, _score in chauds[:5]:
             L.append(f"- **`{fichier}`** — {nb} problème(s)")
         L.append("")
 
-    # -- Détail par gravité ------------------------------------------------
-    L.append("## Détail des trouvailles")
-    L.append("")
-    grav_courante = None
-    for i, t in enumerate(trouvailles, start=1):
-        if t.gravite != grav_courante:
-            grav_courante = t.gravite
-            L.append(f"### {EMOJI[t.gravite]} {t.gravite}")
+    # -- Détail ------------------------------------------------------------
+    detail = [t for t in trouvailles
+              if t.etape not in ETAPES_CONTEXTE
+              and not (t.etape == "balayage" and t.categorie == "Bilan du balayage")
+              and t.categorie != "Limites actives pendant les attaques"]
+    if detail:
+        L.append("## Détail des trouvailles")
+        L.append("")
+        grav_courante = None
+        for i, t in enumerate(detail, start=1):
+            if t.gravite != grav_courante:
+                grav_courante = t.gravite
+                L.append(f"### {EMOJI[t.gravite]} {t.gravite}")
+                L.append("")
+            titre = t.categorie
+            if t.fichier:
+                titre += f" — `{t.fichier}`"
+                if t.ligne:
+                    titre += f" (ligne {t.ligne})"
+            L.append(f"**{i}. {titre}**")
             L.append("")
-        titre = t.categorie
-        if t.fichier:
-            titre += f" — `{t.fichier}`"
-            if t.ligne:
-                titre += f" (ligne {t.ligne})"
-        L.append(f"**{i}. {titre}**")
-        L.append("")
-        if t.description:
-            L.append(f"- *Problème :* {t.description}")
-        if t.reparation:
-            L.append(f"- *Réparation :* {t.reparation}")
-        if t.preuve:
-            preuve = t.preuve if len(t.preuve) < 500 else t.preuve[:500] + "…"
-            L.append("- *Preuve :*")
-            L.append("  ```")
-            for pl in preuve.splitlines():
-                L.append(f"  {pl}")
-            L.append("  ```")
-        L.append("")
+            if t.description:
+                L.append(f"- *Problème :* {t.description}")
+            if t.reparation:
+                L.append(f"- *Réparation :* {t.reparation}")
+            if t.preuve:
+                preuve = t.preuve if len(t.preuve) < 500 else t.preuve[:500] + "…"
+                L.append("- *Preuve :*")
+                L.append("  ```")
+                for pl in preuve.splitlines():
+                    L.append(f"  {pl}")
+                L.append("  ```")
+            L.append("")
 
-    # -- Rappels -----------------------------------------------------------
     L.append("## À retenir")
     L.append("")
     L.append("- Si une **vraie clé** est sortie : révoque-la et génères-en une "
              "nouvelle. L'effacer du code ne suffit pas (elle reste dans Git).")
     L.append("- Un scan ne trouve pas **tout** : Bébitre attrape les problèmes "
              "connus. Une relecture du code à côté attrape la logique.")
+    L.append("- Les lectures « par motifs » sont des **indices**, pas des preuves : "
+             "à vérifier à l'œil.")
     L.append("- Répare du 🔴 vers le 🔵, en commençant par les points chauds.")
     L.append("")
     L.append("---")
-    L.append("*Généré par Bébitre 🪲 — audit de sécurité de tes propres projets.*")
+    L.append("*Généré par Bébitre 🕷️ — audit de sécurité de tes propres projets.*")
     return "\n".join(L)
 
 
 def construire_json(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> str:
     trouvailles = trier(trouvailles)
+    b = bilan(trouvailles)
+    phrase, feu_vert = verdict(trouvailles)
     data = {
         "projet": str(cfg.racine),
         "date": _dt.datetime.now().isoformat(),
         "etapes": list(cfg.etapes),
-        "resume": compter_par_gravite(trouvailles),
+        "verdict": phrase,
+        "feu_vert": feu_vert,
+        "fichiers_lus": b["lus"],
+        "fichiers_sautes": b["sautes"],
+        "code_non_analyse": b["non_analyses"],
+        "resume": compter_par_gravite(failles_reelles(trouvailles)),
         "trouvailles": [t.to_dict() for t in trouvailles],
     }
     return json.dumps(data, ensure_ascii=False, indent=2)
@@ -179,32 +260,37 @@ def ecrire_rapports(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> dict[s
     dossier = cfg.dossier_rapports
     dossier.mkdir(parents=True, exist_ok=True)
     horodatage = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    md = construire_markdown(cfg, trouvailles)
 
     chemin_md = dossier / f"rapport_{horodatage}.md"
     chemin_json = dossier / f"rapport_{horodatage}.json"
-    chemin_md.write_text(construire_markdown(cfg, trouvailles), encoding="utf-8")
+    chemin_md.write_text(md, encoding="utf-8")
     chemin_json.write_text(construire_json(cfg, trouvailles), encoding="utf-8")
-
-    # Un lien « dernier » pratique.
     dernier = dossier / "dernier_rapport.md"
-    dernier.write_text(construire_markdown(cfg, trouvailles), encoding="utf-8")
-
+    dernier.write_text(md, encoding="utf-8")
     return {"markdown": chemin_md, "json": chemin_json, "dernier": dernier}
 
 
 def resume_terminal(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> str:
-    """Un résumé court et coloré pour le terminal."""
+    """Un résumé court et honnête pour le terminal."""
     trouvailles = trier(trouvailles)
-    compte = compter_par_gravite(trouvailles)
-    L = ["", "🪲  Bébitre — résumé", "=" * 40]
-    if not trouvailles:
-        L.append("Aucun problème trouvé avec les tests faits. 🎉")
-        return "\n".join(L)
-    for grav in (GRAVITE_CRITIQUE, GRAVITE_HAUTE, GRAVITE_MOYENNE, GRAVITE_BASSE, GRAVITE_INFO):
+    b = bilan(trouvailles)
+    reelles = failles_reelles(trouvailles)
+    compte = compter_par_gravite(reelles)
+    phrase, _feu_vert = verdict(trouvailles)
+
+    L = ["", "🕷️  Bébitre — résumé", "=" * 44]
+    if b["lus"] is not None:
+        L.append(f"  Lu : {b['lus']} fichier(s) texte · sautés : {b['sautes']} · "
+                 f"code non analysé : {b['nb_non_analyses']}")
+    for grav in (GRAVITE_CRITIQUE, GRAVITE_HAUTE, GRAVITE_MOYENNE, GRAVITE_BASSE):
         if compte.get(grav):
             L.append(f"  {EMOJI[grav]} {grav:9} : {compte[grav]}")
-    L.append("-" * 40)
-    L.append("Top des trouvailles les plus graves :")
-    for t in [x for x in trouvailles if x.gravite != GRAVITE_INFO][:8]:
-        L.append("  " + t.resume_ligne())
+    L.append("-" * 44)
+    L.append(phrase)
+    if reelles:
+        L.append("")
+        L.append("Les plus graves :")
+        for t in reelles[:8]:
+            L.append("  " + t.resume_ligne())
     return "\n".join(L)

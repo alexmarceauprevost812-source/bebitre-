@@ -150,6 +150,21 @@ class _VisiteurPython(ast.NodeVisitor):
             else:
                 self.utilise_subprocess_liste = True
 
+        # app.run(debug=True) / host="0.0.0.0"
+        for kw in node.keywords:
+            if kw.arg == "debug" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+                self._ajouter(
+                    "Mode debug activé", GRAVITE_MOYENNE, node.lineno,
+                    "Le mode debug (ex. Flask) expose une console qui exécute du code.",
+                    "Mets debug=False en dehors du développement local.",
+                )
+            if kw.arg == "host" and isinstance(kw.value, ast.Constant) and kw.value.value == "0.0.0.0":
+                self._ajouter(
+                    "Écoute sur toutes les interfaces", GRAVITE_BASSE, node.lineno,
+                    "Le service écoute sur toutes les interfaces réseau (accessible de l'extérieur).",
+                    "Si c'est local, écoute sur 127.0.0.1. Sinon, protège l'accès.",
+                )
+
         # requests(..., verify=False)
         for kw in node.keywords:
             if kw.arg == "verify" and isinstance(kw.value, ast.Constant) and kw.value.value is False:
@@ -196,60 +211,169 @@ def _analyser_python(contenu: str, fichier_rel: str) -> list[Trouvaille]:
 
 
 # ---------------------------------------------------------------------------
-# Analyse par motifs (autres langages : JS/TS, web, etc.)
+# SQL assemblé à la main — détection STRICTE
 # ---------------------------------------------------------------------------
-MOTIFS_TEXTE: list[tuple[str, re.Pattern, str, str, str]] = [
+# Leçon du terrain : « xclock -update 1 » dans un script shell a été pris pour
+# du SQL parce que le mot « update » suffisait. Maintenant il faut LES DEUX :
+#   1. une vraie forme SQL (SELECT … FROM, INSERT INTO, UPDATE … SET, DELETE FROM)
+#   2. un signe d'assemblage (concaténation, f-string, .format, %, ${var})
+FORME_SQL = re.compile(
+    r"\b(SELECT\s+.+?\s+FROM\s+\w|INSERT\s+INTO\s+\w|UPDATE\s+\w+\s+SET\s+\w|DELETE\s+FROM\s+\w)",
+    re.IGNORECASE,
+)
+ASSEMBLAGE_SQL = re.compile(
+    r"""(['"]\s*\+|\+\s*['"]|['"]\s*%\s*[\w(]|\.format\s*\(|\bf['"][^'"]*\{|\$\{?\w)"""
+)
+
+
+def est_sql_assemble(ligne: str) -> bool:
+    """Vrai seulement si la ligne a une vraie forme SQL ET un assemblage."""
+    return bool(FORME_SQL.search(ligne) and ASSEMBLAGE_SQL.search(ligne))
+
+
+DESC_SQL = "Une requête SQL assemblée en collant des variables : risque d'injection SQL."
+REP_SQL = ("Utilise des requêtes paramétrées (placeholders ?, %s, $1 passés à part) au "
+           "lieu de coller des variables dans la requête.")
+
+# ---------------------------------------------------------------------------
+# Analyse par motifs (autres langages). Chaque motif ne s'applique QU'AUX
+# langages où il a du sens, pour éviter les fausses alertes.
+# (nom, regex, gravité, description, réparation, extensions)
+# ---------------------------------------------------------------------------
+JS = {".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs"}
+WEB = JS | {".html", ".htm", ".vue", ".svelte"}
+
+MOTIFS_TEXTE: list[tuple[str, re.Pattern, str, str, str, set]] = [
     ("Exécution dynamique (eval)",
      re.compile(r"\beval\s*\("), GRAVITE_HAUTE,
      "eval() exécute du texte comme du code. Dangereux avec une entrée extérieure.",
-     "Évite eval(). Utilise JSON.parse pour des données, ou une vraie logique."),
+     "Évite eval(). Utilise JSON.parse pour des données, ou une vraie logique.",
+     JS | {".php", ".rb"}),
+    ("eval dans un script shell",
+     re.compile(r"^\s*eval\s+[\"'$]"), GRAVITE_MOYENNE,
+     "eval exécute une chaîne comme une commande. Dangereux si elle contient une entrée extérieure.",
+     "Évite eval ; appelle la commande directement avec ses arguments entre guillemets.",
+     {".sh", ".bash"}),
     ("innerHTML (risque XSS)",
      re.compile(r"\.innerHTML\s*="), GRAVITE_MOYENNE,
      "Écrire dans innerHTML avec du contenu non nettoyé permet d'injecter du HTML/JS (XSS).",
-     "Utilise textContent, ou nettoie le HTML (DOMPurify) avant de l'insérer."),
+     "Utilise textContent, ou nettoie le HTML (DOMPurify) avant de l'insérer.",
+     WEB),
     ("child_process avec shell",
-     re.compile(r"\bexec\s*\(|child_process"), GRAVITE_HAUTE,
-     "exec() lance une commande shell : risque d'injection de commande.",
-     "Utilise execFile/spawn avec une liste d'arguments, pas une chaîne shell."),
-    ("SQL assemblé à la main",
-     re.compile(r"(select|insert|update|delete)\s+.*\+\s*\w+|query\s*\(\s*[`'\"].*\$\{", re.IGNORECASE), GRAVITE_HAUTE,
-     "Une requête SQL assemblée par concaténation : risque d'injection SQL.",
-     "Utilise des requêtes paramétrées (placeholders ?, $1) au lieu de coller des variables."),
-    ("Flask en mode debug",
-     re.compile(r"debug\s*=\s*True"), GRAVITE_MOYENNE,
-     "Le mode debug expose une console qui exécute du code. À bannir hors de ton poste.",
-     "Mets debug=False en dehors du développement local."),
+     re.compile(r"child_process|\bexecSync\s*\("), GRAVITE_HAUTE,
+     "Lancer une commande shell depuis Node : risque d'injection de commande.",
+     "Utilise execFile/spawn avec une liste d'arguments, pas une chaîne shell.",
+     JS),
     ("Écoute sur toutes les interfaces",
-     re.compile(r"0\.0\.0\.0"), GRAVITE_BASSE,
+     re.compile(r"['\"]0\.0\.0\.0['\"]"), GRAVITE_BASSE,
      "Le service écoute sur toutes les interfaces réseau (accessible de l'extérieur).",
-     "Si c'est local, écoute sur 127.0.0.1. Sinon, protège l'accès (pare-feu, auth)."),
+     "Si c'est local, écoute sur 127.0.0.1. Sinon, protège l'accès (pare-feu, auth).",
+     JS | {".go", ".java", ".rb", ".php"}),
 ]
 
+# Langages où on cherche du SQL assemblé (en plus du Python).
+EXT_SQL = JS | {".php", ".rb", ".go", ".java", ".sh", ".bash", ".cs"}
+EXT_MOTIFS = set().union(*(m[5] for m in MOTIFS_TEXTE)) | EXT_SQL
 
-def _analyser_texte(contenu: str, fichier_rel: str) -> list[Trouvaille]:
+
+def _analyser_texte(contenu: str, fichier_rel: str, ext: str) -> list[Trouvaille]:
     trouvailles: list[Trouvaille] = []
-    lignes = contenu.splitlines()
-    for num, ligne in enumerate(lignes, start=1):
-        for cat, motif, grav, desc, rep in MOTIFS_TEXTE:
-            if motif.search(ligne):
+    for num, ligne in enumerate(contenu.splitlines(), start=1):
+        for cat, motif, grav, desc, rep, exts in MOTIFS_TEXTE:
+            if ext in exts and motif.search(ligne):
                 trouvailles.append(Trouvaille(
                     etape="defenses", categorie=cat, gravite=grav,
                     fichier=fichier_rel, ligne=num, description=desc, reparation=rep,
                     preuve=ligne.strip()[:120],
                 ))
+        if ext in EXT_SQL and est_sql_assemble(ligne):
+            trouvailles.append(Trouvaille(
+                etape="defenses", categorie="SQL assemblé à la main", gravite=GRAVITE_HAUTE,
+                fichier=fichier_rel, ligne=num, description=DESC_SQL, reparation=REP_SQL,
+                preuve=ligne.strip()[:120],
+            ))
     return trouvailles
+
+
+def _sql_dans_python(contenu: str, fichier_rel: str) -> list[Trouvaille]:
+    """Le SQL assemblé se cherche aussi dans le Python (l'AST ne le voit pas)."""
+    return [
+        Trouvaille(
+            etape="defenses", categorie="SQL assemblé à la main", gravite=GRAVITE_HAUTE,
+            fichier=fichier_rel, ligne=num, description=DESC_SQL, reparation=REP_SQL,
+            preuve=ligne.strip()[:120],
+        )
+        for num, ligne in enumerate(contenu.splitlines(), start=1)
+        if est_sql_assemble(ligne)
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Couverture : ce que l'étape 2 sait analyser, et ce qu'elle ne sait PAS.
+# ---------------------------------------------------------------------------
+# Leçon du terrain : sur un dossier tout en C, l'outil disait « Aucun problème
+# trouvé 🎉 » en 2 secondes… sans avoir analysé un seul fichier. On compte donc
+# les fichiers de code qu'on ne sait pas analyser, et on le dit.
+EXT_CODE = {
+    ".py", ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".rs", ".cs", ".swift",
+    ".kt", ".kts", ".m", ".mm", ".s", ".asm", ".lua", ".pl", ".pm", ".dart", ".scala",
+    ".zig", ".ps1", ".bat", ".cmd", ".sql", ".r", ".jl", ".ex", ".exs", ".erl", ".hs",
+    ".ml", ".nim", ".v", ".sv", ".vhd", ".java", ".go", ".rb", ".php", ".sh", ".bash",
+    ".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".vue", ".svelte", ".html", ".htm",
+}
+
+
+def extensions_analysees() -> set:
+    """Les langages que l'étape 2 sait vraiment regarder."""
+    return {".py"} | EXT_MOTIFS
 
 
 def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
     """Lance l'étape 2 au complet."""
     trouvailles: list[Trouvaille] = []
+    analyses: dict[str, int] = {}
+    non_analyses: dict[str, int] = {}
+    sait = extensions_analysees()
     for chemin in parcourir_fichiers(cfg):
+        ext = chemin.suffix.lower()
+        if ext not in sait:
+            if ext in EXT_CODE:
+                non_analyses[ext] = non_analyses.get(ext, 0) + 1
+            continue
         contenu = lire_texte(chemin)
         if contenu is None:
             continue
+        analyses[ext] = analyses.get(ext, 0) + 1
         rel = chemin_relatif(chemin, cfg.racine)
-        if chemin.suffix == ".py":
+        if cfg.sur_fichier:
+            try:
+                cfg.sur_fichier(f"défenses : {rel}")
+            except Exception:
+                pass
+        if ext == ".py":
             trouvailles.extend(_analyser_python(contenu, rel))
-        elif chemin.suffix.lower() in {".js", ".ts", ".jsx", ".tsx", ".php", ".rb", ".go", ".java", ".html", ".sql", ".sh"}:
-            trouvailles.extend(_analyser_texte(contenu, rel))
+            trouvailles.extend(_sql_dans_python(contenu, rel))
+        else:
+            trouvailles.extend(_analyser_texte(contenu, rel, ext))
+
+    def _liste(d: dict) -> str:
+        return ", ".join(f"{n} {e}" for e, n in sorted(d.items(), key=lambda x: -x[1])) or "aucun"
+
+    total_non = sum(non_analyses.values())
+    trouvailles.append(Trouvaille(
+        etape="couverture",
+        categorie=("⚠️ Code NON analysé par l'étape 2" if total_non
+                   else "Couverture de l'étape 2"),
+        gravite=GRAVITE_INFO,
+        description=(
+            f"Fichiers de code analysés : {_liste(analyses)}. "
+            + (f"Fichiers de code NON analysés (langage que Bébitre ne sait pas lire) : "
+               f"{_liste(non_analyses)}. Pour eux, « aucune faille » ne veut RIEN dire."
+               if total_non else "Aucun fichier de code laissé de côté.")
+        ),
+        reparation=("" if not total_non else
+                    "Ces fichiers demandent une relecture humaine ou un outil fait pour ce "
+                    "langage. Bébitre ne peut pas se prononcer dessus."),
+        extra={"analyses": analyses, "non_analyses": non_analyses},
+    ))
     return trouvailles

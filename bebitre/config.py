@@ -41,6 +41,7 @@ DOSSIERS_IGNORES = {
     ".mypy_cache", ".pytest_cache", "dist", "build", ".next", ".expo",
     "site-packages", ".gradle", ".idea", ".vscode", "vendor",
     "Pods", ".cargo", "target", "coverage", ".turbo",
+    ".bebitre",  # les rapports de Bébitre lui-même : on ne se relit pas
 }
 
 # Extensions de fichiers binaires : on ne les lit pas comme du texte
