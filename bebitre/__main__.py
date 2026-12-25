@@ -224,7 +224,12 @@ def _examen(a) -> int:
         serveur = ia.Serveur(a.ia_adresse, a.ia, ConfigBebitre(racine=a.projet).graine, a.ia_delai)
         serveur.avant = ecole.messages()
         serveur.reconnaitre()
-        resultat = ecole_ia.passer_examen(serveur, ecole)
+        print(f"\n  « {a.ia} » passe l'examen ({len(ecole.examen)} cas). Le premier est plus long : "
+              "le modèle se charge.", flush=True)
+        compteur = iter(range(1, len(ecole.examen) + 1))
+        resultat = ecole_ia.passer_examen(
+            serveur, ecole,
+            progres=lambda message: print(f"    cas {next(compteur)}/{len(ecole.examen)}…", flush=True))
     except ia.AdresseRefusee as e:
         print(f"⛔  {e}")
         return 2
