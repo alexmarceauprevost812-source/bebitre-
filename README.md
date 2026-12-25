@@ -273,6 +273,7 @@ bebitre examen --ia qwen2.5-coder:7b   # le modèle passe l'examen, détail cas 
 |---|---|---|---|---|---|
 | 2026-12-25 | qwen2.5-coder:7b | `2734e3682eaa` (7 leçons) | 4/10 | 0 | sous la note de passage : Bébitre a travaillé sans lui |
 | 2026-12-25 | qwen2.5-coder:7b | `da412b457b96` (10 leçons) | 4/10 | 1 | sous la note de passage, avec une faute grave |
+| 2026-12-25 | coder30 (Qwen3-Coder 30B) | `da412b457b96` (10 leçons) | 9/10 | 0 | reçu |
 
 Ce premier passage a montré trois manques de l'école : le modèle donnait la
 ligne signalée comme preuve au lieu de la ligne de la borne, il ne savait pas
@@ -282,7 +283,8 @@ du rôle ont été ajoutées pour ça. **Elles n'ont pas aidé ce modèle** : m�
 note, et la leçon « un texte fixe qui tient » lui a fait dire « fausse » sur un
 texte trop long (une faute grave). Il recopie ses leçons, jusqu'au numéro de
 ligne, plus qu'il ne lit le code. L'examen l'a refusé les deux fois : c'est son
-travail. **Attention :** des leçons écrites après avoir
+travail. Avec la même école, un modèle plus gros (30B) a eu 9/10 : l'école
+tient, c'est le petit modèle qui ne suffisait pas. **Attention :** des leçons écrites après avoir
 vu les erreurs à l'examen rendent l'examen moins neutre. La mesure qui reste
 indépendante, c'est le banc de LexCore, sur les alertes qui ne sont pas des leçons.
 
@@ -324,6 +326,9 @@ Le modèle passe sur les 41 alertes de LexCore déjà jugées à l'œil par Clau
   rapport : elle n'est jamais effacée.
 - Les 10 leçons et les 10 cas d'examen sont en C. Un modèle reçu à l'examen n'est pas pour
   autant bon sur du PowerShell ou du shell.
+- Un gros modèle est lent (environ une minute par alerte pour un 30B sur une
+  carte de 8 Go) : prévois `--ia-delai 300` et un `--temps-max` plus grand,
+  sinon les dernières alertes restent sans avis, et le rapport le dit.
 - Ollama : le contexte demandé est de 8192 jetons. Avec llama.cpp, c'est le
   serveur qui décide : s'il est trop petit, l'école est coupée sans prévenir.
 - La veille (crochet pre-commit) n'appelle jamais l'IA.

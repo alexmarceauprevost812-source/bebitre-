@@ -539,6 +539,7 @@ def passer(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> Trouvaille | No
     except ServeurMuet as e:
         return _note("eteint", f"IA locale non utilisée : le serveur local ne répond pas ({e}). "
                                "L'audit a continué sans elle ; aucun avis n'a été donné.", **base)
+    cfg.debut_etape()     # l'examen ne mange pas le temps prévu pour relire les alertes
     base["examen"] = {k: examen[k] for k in ("note", "sur", "graves", "passe", "date")}
     base["examen"]["repasse"] = repasse
     if not examen["passe"]:
