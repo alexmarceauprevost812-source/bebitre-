@@ -578,6 +578,110 @@ function f(entree, el, texte) {
                      "écoute sur toutes les interfaces"], propre)
 
 
+def test_langage_java_kotlin():
+    piege = """class A {
+  void f(String entree) throws Exception {
+    Runtime.getRuntime().exec("ping " + entree);
+    new ProcessBuilder("sh", "-c", entree).start();
+    MessageDigest md = MessageDigest.getInstance("MD5");
+    Cipher c = Cipher.getInstance("AES");
+    conn.setHostnameVerifier((h, s) -> true);
+    vue.addJavascriptInterface(new Pont(), "pont");
+    openFileOutput("x", MODE_WORLD_READABLE);
+    Object o = new ObjectInputStream(flux).readObject();
+  }
+}
+"""
+    propre = """class A {
+  // Runtime.getRuntime().exec(x) dans un commentaire : ignoré
+  void f(String entree) throws Exception {
+    Runtime.getRuntime().exec("uptime");
+    new ProcessBuilder("ping", "-c", "1", entree).start();
+    MessageDigest md = MessageDigest.getInstance("SHA-256");
+    Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+    openFileOutput("x", MODE_PRIVATE);
+  }
+}
+"""
+    epreuve_langage("Java/Kotlin", "A.java", piege,
+                    ["commande construite (Runtime.exec)", "commande passée par le shell (ProcessBuilder)",
+                     "hachage faible (MD5 / SHA-1)", "chiffrement faible (DES, RC4, AES en mode ECB)",
+                     "certificats ou noms d'hôte jamais vérifiés",
+                     "WebView : pont JavaScript ou accès aux fichiers",
+                     "fichier lisible par toutes les applications",
+                     "désérialisation d'objets (ObjectInputStream)"], propre)
+
+
+def test_langage_android_manifest():
+    piege = """<manifest><application android:debuggable="true"
+  android:usesCleartextTraffic="true" android:allowBackup="true"></application></manifest>
+"""
+    propre = """<manifest><!-- android:debuggable="true" en commentaire : ignoré -->
+<application android:allowBackup="false" android:label="Appli"></application></manifest>
+"""
+    epreuve_langage("Android (AndroidManifest.xml)", "app/src/main/AndroidManifest.xml", piege,
+                    ["application débogable", "trafic en clair autorisé",
+                     "sauvegarde des données autorisée"], propre)
+    # Un autre fichier .xml n'est PAS lu comme un manifeste.
+    with dossier({"autre.xml": piege}) as d:
+        assert not categories(audit(d, (2,))), "un .xml quelconque a été pris pour un manifeste"
+
+
+def test_langage_go():
+    piege = """package main
+func f(entree string, id string) {
+	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	exec.Command("sh", "-c", "ping "+entree).Run()
+	q := fmt.Sprintf("SELECT * FROM users WHERE id = %s", id)
+	h := md5.Sum([]byte(entree))
+	p := unsafe.Pointer(&h)
+	page := template.HTML(entree)
+}
+"""
+    propre = """package main
+// InsecureSkipVerify: true dans un commentaire : ignoré
+func f(entree string, id string) {
+	tr := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
+	exec.Command("ping", "-c", "1", entree).Run()
+	rows, _ := db.Query("SELECT * FROM users WHERE id = ?", id)
+	h := sha256.Sum256([]byte(entree))
+	titre := template.HTML("<b>fixe</b>")
+}
+"""
+    epreuve_langage("Go", "main.go", piege,
+                    ["vérification TLS désactivée", "commande passée par le shell",
+                     "SQL assemblé avec Sprintf", "hachage faible (MD5 / SHA-1)",
+                     "pointeurs non vérifiés (unsafe.Pointer)",
+                     "HTML marqué « sûr » à partir d'une variable"], propre)
+
+
+def test_langage_rust():
+    piege = """static mut COMPTEUR: u32 = 0;
+fn f(entree: &str, octets: &[u8]) {
+    let client = reqwest::Client::builder().danger_accept_invalid_certs(true).build();
+    std::process::Command::new("sh").arg("-c").arg(entree).status();
+    let x: u32 = unsafe { std::mem::transmute(valeur) };
+    let s = unsafe { std::str::from_utf8_unchecked(octets) };
+    unsafe { COMPTEUR += 1; }
+}
+"""
+    propre = """// unsafe { } dans un commentaire : ignoré
+static COMPTEUR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+fn f(entree: &str, octets: &[u8]) {
+    let client = reqwest::Client::builder().build();
+    std::process::Command::new("ping").arg(entree).status();
+    let s = std::str::from_utf8(octets);
+    let x = u32::from_ne_bytes(quatre);
+}
+"""
+    epreuve_langage("Rust", "main.rs", piege,
+                    ["vérification TLS désactivée", "commande passée par le shell",
+                     "transmute (réinterprétation de la mémoire)",
+                     "code unsafe (à relire en premier) (×3 dans le fichier)",
+                     "accès sans vérification (…_unchecked, from_raw_parts)",
+                     "variable globale modifiable (static mut)"], propre)
+
+
 def test_script_sans_extension():
     """Un script sans extension est reconnu par sa première ligne (#!)."""
     def trouve():
@@ -624,10 +728,11 @@ def test_dossier_vide_pas_de_faux_calme():
 
 def test_code_non_analyse_pas_de_feu_vert():
     def ok():
-        with dossier({"noyau.rs": "fn main() {}\n", "lisezmoi.md": "bonjour\n"}) as d:
+        # Zig n'est pas (encore) dans la liste des langages lus.
+        with dossier({"noyau.zig": "pub fn main() void {}\n", "lisezmoi.md": "bonjour\n"}) as d:
             res = audit(d, (1, 2))
         phrase, feu_vert = rapport.verdict(res.trouvailles)
-        return (not feu_vert) and "🎉" not in phrase and ".rs" in phrase
+        return (not feu_vert) and "🎉" not in phrase and ".zig" in phrase
 
     contre_epreuve("code non analysé → pas de 🎉", ok,
                    lambda: casse(e2, "EXT_CODE", set()))

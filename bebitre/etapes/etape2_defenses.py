@@ -274,11 +274,11 @@ MOTIFS_TEXTE: list[tuple[str, re.Pattern, str, str, str, set]] = [
      re.compile(r"['\"]0\.0\.0\.0['\"]"), GRAVITE_BASSE,
      "Le service écoute sur toutes les interfaces réseau (accessible de l'extérieur).",
      "Si c'est local, écoute sur 127.0.0.1. Sinon, protège l'accès (pare-feu, auth).",
-     {".go", ".java", ".rb", ".php"}),
+     {".rb", ".php"}),
 ]
 
 # Langages où on cherche du SQL assemblé (en plus du Python).
-EXT_SQL = JS | {".php", ".rb", ".go", ".java", ".sh", ".bash", ".cs"}
+EXT_SQL = JS | {".php", ".rb", ".go", ".java", ".kt", ".sh", ".bash", ".cs"}
 EXT_MOTIFS = set().union(*(m[5] for m in MOTIFS_TEXTE)) | EXT_SQL
 
 

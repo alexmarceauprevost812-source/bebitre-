@@ -284,8 +284,147 @@ JAVASCRIPT = Langage(
     ])
 
 
+# ────────────────────────────── JAVA / KOTLIN ────────────────────────────────
+JAVA = Langage(
+    nom="Java/Kotlin", extensions={".java", ".kt", ".kts"}, commentaires="c",
+    motifs=[
+        Motif("commande construite (Runtime.exec)",
+              R(r"Runtime\.getRuntime\(\)\.exec\s*\(\s*(?:[^)\n]*\+|[A-Za-z_]\w*\s*\))"), GRAVITE_HAUTE,
+              "Une commande est construite en collant du texte, ou vient d'une variable. Si "
+              "une partie vient de l'extérieur, on peut y glisser d'autres commandes.",
+              "Passe un tableau d'arguments (ProcessBuilder(\"prog\", arg1, arg2)) sans shell."),
+        Motif("commande passée par le shell (ProcessBuilder)",
+              R(r"ProcessBuilder\s*\([^)\n]*\"(?:sh|bash|cmd(?:\.exe)?)\"\s*,\s*\"(?:-c|/[cC])\"\s*,\s*(?!\"[^\"\n]*\"\s*\))"),
+              GRAVITE_HAUTE,
+              "Le shell reçoit une commande qui n'est pas un texte fixe : risque d'injection.",
+              "Lance le programme directement, avec ses arguments séparés, sans sh -c."),
+        Motif("certificats ou noms d'hôte jamais vérifiés",
+              R(r"ALLOW_ALL_HOSTNAME_VERIFIER|setHostnameVerifier\s*\(\s*\(?[\w\s,:]*\)?\s*->\s*true"
+                r"|hostnameVerifier\s*\{[^}\n]*->\s*true|checkServerTrusted\s*\([^)]*\)\s*(?:throws\s+[\w.]+\s*)?\{\s*\}"),
+              GRAVITE_HAUTE,
+              "L'application accepte n'importe quel certificat ou nom de serveur : on peut "
+              "écouter ou modifier tout le trafic chiffré.",
+              "Garde la vérification par défaut ; pour un serveur maison, épingle son certificat."),
+        Motif("hachage faible (MD5 / SHA-1)",
+              R(r"MessageDigest\.getInstance\s*\(\s*\"(?:MD5|SHA-?1)\""), GRAVITE_MOYENNE,
+              "MD5 et SHA-1 sont cassés pour la sécurité (surtout pour des mots de passe).",
+              "SHA-256 pour une empreinte ; bcrypt / scrypt / Argon2 pour des mots de passe."),
+        Motif("chiffrement faible (DES, RC4, AES en mode ECB)",
+              R(r"Cipher\.getInstance\s*\(\s*\"(?:DES|DESede|RC4|ARCFOUR|AES/ECB)[^\"]*\"|Cipher\.getInstance\s*\(\s*\"AES\"\s*\)"),
+              GRAVITE_MOYENNE,
+              "Algorithme ou mode de chiffrement faible. « AES » tout court veut dire AES/ECB : "
+              "deux blocs pareils donnent le même chiffré.",
+              "Utilise AES/GCM/NoPadding avec un nonce unique à chaque message."),
+        Motif("WebView : pont JavaScript ou accès aux fichiers",
+              R(r"\.addJavascriptInterface\s*\(|[sS]etAllow(?:File|Universal)AccessFromFileURLs\s*\(\s*true"
+                r"|allow(?:File|Universal)AccessFromFileURLs\s*=\s*true"),
+              GRAVITE_MOYENNE,
+              "La page affichée dans la WebView peut appeler du code de l'application ou lire "
+              "des fichiers locaux. Dangereux si elle affiche du contenu venu d'Internet.",
+              "N'expose le pont qu'à tes propres pages (HTTPS, domaine vérifié) et annote "
+              "seulement les méthodes nécessaires avec @JavascriptInterface."),
+        Motif("fichier lisible par toutes les applications",
+              R(r"\bMODE_WORLD_(?:READABLE|WRITEABLE)\b"), GRAVITE_MOYENNE,
+              "Le fichier est ouvert à toutes les applications du téléphone.",
+              "Utilise MODE_PRIVATE ; partage par un FileProvider si nécessaire."),
+        Motif("désérialisation d'objets (ObjectInputStream)",
+              R(r"\bObjectInputStream\s*\("), GRAVITE_MOYENNE,
+              "Recréer des objets à partir de données peut exécuter du code si les données "
+              "viennent de l'extérieur.",
+              "Utilise un format de données simple (JSON) pour ce qui vient de l'extérieur.",
+              regrouper=True),
+    ])
+
+ANDROID = Langage(
+    nom="Android (AndroidManifest.xml)", extensions=set(), noms=("AndroidManifest.xml",),
+    commentaires="xml",
+    motifs=[
+        Motif("application débogable", R(r"android:debuggable\s*=\s*\"true\""), GRAVITE_MOYENNE,
+              "L'application peut être déboguée par n'importe qui ayant le téléphone en main : "
+              "ses données et sa mémoire sont lisibles.",
+              "Enlève android:debuggable (le système de compilation le met tout seul en développement)."),
+        Motif("trafic en clair autorisé", R(r"android:usesCleartextTraffic\s*=\s*\"true\""), GRAVITE_MOYENNE,
+              "L'application peut parler en HTTP non chiffré : le trafic est lisible et modifiable.",
+              "Passe en HTTPS et enlève usesCleartextTraffic."),
+        Motif("sauvegarde des données autorisée", R(r"android:allowBackup\s*=\s*\"true\""), GRAVITE_BASSE,
+              "Les données de l'application peuvent être extraites par une sauvegarde (adb backup).",
+              "Mets allowBackup à false si l'application garde des secrets (jetons, clés)."),
+    ])
+
+
+# ─────────────────────────────────── GO ──────────────────────────────────────
+GO = Langage(
+    nom="Go", extensions={".go"}, commentaires="c",
+    motifs=[
+        Motif("vérification TLS désactivée", R(r"InsecureSkipVerify\s*:\s*true"), GRAVITE_HAUTE,
+              "La connexion ne vérifie plus le certificat du serveur : on peut écouter ou "
+              "modifier le trafic.",
+              "Enlève InsecureSkipVerify ; fournis le certificat racine (RootCAs) si besoin."),
+        Motif("commande passée par le shell",
+              R(r"exec\.Command(?:Context)?\s*\([^)\n]*\"(?:sh|bash|cmd(?:\.exe)?)\"\s*,\s*\"(?:-c|/[cC])\"\s*,\s*(?!\"[^\"\n]*\"\s*\))"),
+              GRAVITE_HAUTE,
+              "Le shell reçoit une commande qui n'est pas un texte fixe : risque d'injection.",
+              "Appelle le programme directement : exec.Command(\"prog\", arg1, arg2)."),
+        Motif("SQL assemblé avec Sprintf",
+              R(r"fmt\.Sprintf\s*\(\s*[\"`][^\"`\n]*\b(?:SELECT\s+.+\s+FROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b[^\"`\n]*%[svdq]", I),
+              GRAVITE_HAUTE,
+              "Une requête SQL est fabriquée en y collant des valeurs : risque d'injection SQL.",
+              "Utilise des requêtes paramétrées : db.Query(\"… WHERE id = ?\", id)."),
+        Motif("HTML marqué « sûr » à partir d'une variable",
+              R(r"template\.(?:HTML|JS|URL)\s*\((?!\s*[\"`])"), GRAVITE_MOYENNE,
+              "template.HTML() désactive l'échappement automatique. Avec une valeur venue de "
+              "l'extérieur, on peut injecter du HTML ou du JavaScript.",
+              "Laisse le gabarit échapper la valeur ; ne marque « sûr » que du texte fixe."),
+        Motif("hachage faible (MD5 / SHA-1)", R(r"\b(?:md5|sha1)\.(?:New|Sum)\b"), GRAVITE_MOYENNE,
+              "MD5 et SHA-1 sont cassés pour la sécurité (surtout pour des mots de passe).",
+              "sha256 pour une empreinte ; bcrypt / argon2 pour des mots de passe.",
+              regrouper=True),
+        Motif("pointeurs non vérifiés (unsafe.Pointer)", R(r"\bunsafe\.Pointer\b"), GRAVITE_BASSE,
+              "unsafe.Pointer contourne les vérifications de mémoire de Go. À relire en premier.",
+              "Garde ce code petit, isolé et commenté ; vérifie les tailles à la main.",
+              regrouper=True),
+    ])
+
+
+# ────────────────────────────────── RUST ─────────────────────────────────────
+RUST = Langage(
+    nom="Rust", extensions={".rs"}, commentaires="c",
+    motifs=[
+        Motif("vérification TLS désactivée",
+              R(r"danger_accept_invalid_(?:certs|hostnames)\s*\(\s*true\s*\)"), GRAVITE_HAUTE,
+              "La connexion accepte n'importe quel certificat : on peut écouter ou modifier le trafic.",
+              "Enlève cet appel ; ajoute le certificat racine voulu (add_root_certificate)."),
+        Motif("commande passée par le shell",
+              R(r"Command::new\s*\(\s*\"(?:sh|bash|cmd(?:\.exe)?)\"\s*\)"), GRAVITE_MOYENNE,
+              "La commande passe par le shell. Si un argument vient de l'extérieur, on peut y "
+              "glisser d'autres commandes.",
+              "Lance le programme directement : Command::new(\"prog\").arg(valeur)."),
+        Motif("transmute (réinterprétation de la mémoire)",
+              R(r"\btransmute\s*(?:::<[^>\n]*>)?\s*\("), GRAVITE_MOYENNE,
+              "transmute relit des octets comme un autre type, sans aucune vérification.",
+              "Préfère from_ne_bytes / to_ne_bytes, un cast, ou la caisse bytemuck.",
+              regrouper=True),
+        Motif("code unsafe (à relire en premier)",
+              R(r"\bunsafe\s*(?:\{|fn\b|impl\b)"), GRAVITE_BASSE,
+              "Dans un bloc unsafe, le compilateur ne garantit plus la sûreté de la mémoire : "
+              "c'est là que les débordements et les pointeurs fous peuvent se cacher.",
+              "Garde ces blocs petits, et écris au-dessus pourquoi c'est sûr (// SAFETY: …).",
+              regrouper=True),
+        Motif("accès sans vérification (…_unchecked, from_raw_parts)",
+              R(r"\b(?:from_utf8_unchecked|get_unchecked(?:_mut)?|from_raw_parts(?:_mut)?|unwrap_unchecked)\s*\("),
+              GRAVITE_BASSE,
+              "Ces fonctions sautent la vérification des bornes ou du contenu.",
+              "Utilise la version vérifiée sauf si une mesure prouve que c'est nécessaire.",
+              regrouper=True),
+        Motif("variable globale modifiable (static mut)", R(r"\bstatic\s+mut\s+\w"), GRAVITE_BASSE,
+              "Une static mut peut être modifiée par plusieurs fils en même temps (course).",
+              "Utilise un Mutex, un Atomic… ou OnceLock.",
+              regrouper=True),
+    ])
+
+
 # Tous les langages lus par motifs, dans l'ordre d'affichage du README.
-LANGAGES: list[Langage] = [ASSEMBLEUR, POWERSHELL, SHELL, JAVASCRIPT]
+LANGAGES: list[Langage] = [ASSEMBLEUR, POWERSHELL, SHELL, JAVASCRIPT, JAVA, ANDROID, GO, RUST]
 
 
 # ───────────────────────────── le moteur commun ──────────────────────────────
@@ -294,6 +433,7 @@ _BLOCS = {
     "php": re.compile(r"/\*.*?\*/", re.DOTALL),
     "asm": re.compile(r"/\*.*?\*/", re.DOTALL),
     "powershell": re.compile(r"<#.*?#>", re.DOTALL),
+    "xml": re.compile(r"<!--.*?-->", re.DOTALL),
 }
 _FIN_DE_LIGNE = {
     "c": re.compile(r"(?<![:\"'\\])//.*"),
