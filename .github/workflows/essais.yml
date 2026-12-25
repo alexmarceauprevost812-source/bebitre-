@@ -1,0 +1,30 @@
+# Les essais de Bébitre, sur Linux ET Windows, à chaque envoi.
+# Règle : pas de faux ✅. Si ce n'est pas vert ici, ce n'est pas vert.
+name: essais
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  essais:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.9", "3.12"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Essais de fumée
+        run: python tests/test_fume.py
+      - name: Contre-épreuves
+        run: python tests/test_contre_epreuves.py
+      - name: Audit du projet-test (les pièges doivent sortir)
+        run: python -m bebitre exemples/projet_test --timeout 2 --acharnement 2 --essais 20 --silencieux

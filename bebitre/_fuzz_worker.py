@@ -341,6 +341,14 @@ def main() -> int:
             return 0
         except BaseException as e:
             nom = type(e).__name__
+            if nom == "BloqueParBebitre":
+                # Le fichier a besoin, dès son chargement, d'une action que le bac
+                # à sable refuse (réseau, commande, écriture ailleurs) : on ne peut
+                # pas l'attaquer, et on le dit — ce n'est pas un plantage.
+                ecrire({"fonction": "(chargement)", "type": "non_testable",
+                        "detail": f"le chargement demande une action bloquée par le bac à sable : {e}",
+                        "entree": ""})
+                return 0
             genre = "non_testable" if nom in ("ImportError", "ModuleNotFoundError") else "crash"
             ecrire({"fonction": "(chargement)", "type": genre,
                     "detail": f"{nom}: {e}", "entree": "", "ligne": ligne_exacte(f_cible)})

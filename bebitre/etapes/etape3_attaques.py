@@ -255,6 +255,14 @@ def _trouvaille_depuis(d: dict, rel: str):
     entree = d.get("entree", "")
     ligne = d.get("ligne")
 
+    if genre == "crash" and fonction == "(chargement)":
+        return Trouvaille(
+            etape="attaques", categorie=f"Plante au chargement : {rel}",
+            gravite=GRAVITE_MOYENNE, fichier=rel, ligne=ligne,
+            description=("Le fichier plante dès qu'on le charge, avant même d'attaquer ses "
+                        f"fonctions ({detail.split(':')[0]}). Ses fonctions n'ont PAS été attaquées."),
+            reparation="Corrige l'erreur au chargement, puis relance pour attaquer ses fonctions.",
+            preuve=detail)
     if genre == "crash":
         return Trouvaille(
             etape="attaques", categorie=f"Plante : {fonction}()",
@@ -296,8 +304,9 @@ def _trouvaille_depuis(d: dict, rel: str):
     if genre == "non_testable":
         return Trouvaille(
             etape="attaques", categorie=f"Non testé : {rel}", gravite=GRAVITE_INFO, fichier=rel,
-            description=("Bébitre n'a pas pu attaquer ce fichier (dépendance manquante ou il "
-                        "ne s'importe pas seul)."),
+            description=("Bébitre n'a PAS pu attaquer ce fichier (dépendance manquante, il ne "
+                        "s'importe pas seul, ou son chargement demande une action bloquée "
+                        "par le bac à sable). Ses fonctions n'ont pas été testées."),
             reparation="Installe les dépendances du projet avant de relancer.",
             preuve=detail)
     return None

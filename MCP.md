@@ -46,13 +46,28 @@ Redémarre l'app Claude. Bébitre apparaît dans tes outils.
 
 | Outil | Ce qu'il fait |
 |---|---|
-| `auditer_projet(chemin, etapes)` | L'audit complet (4 étapes) |
-| `scanner_secrets(chemin)` | Étape 1 : clés, jetons, mots de passe |
-| `carte_defenses(chemin)` | Étape 2 : protections et trous (sans exécuter) |
-| `attaquer(chemin, essais, timeout)` | Étape 3 : fuzzing (bac à sable) |
+| `auditer_projet(chemin, etapes, exclure, temps_max)` | L'audit complet (4 étapes) |
+| `scanner_secrets(chemin, exclure, temps_max)` | Étape 1 : clés, jetons, mots de passe |
+| `carte_defenses(chemin, exclure, temps_max)` | Étape 2 : protections et trous (sans exécuter) |
+| `attaquer(chemin, essais, timeout, exclure, temps_max)` | Étape 3 : fuzzing (bac à sable) |
 | `lire_dernier_rapport(chemin)` | Relit le dernier rapport écrit |
+
+`exclure` : dossiers à ne pas regarder, séparés par des virgules (`"externe,build"`).
+`temps_max` : secondes maximum par étape (défaut 300, 0 = sans limite).
+
+Le résumé retourné est honnête : il dit ce qui a été lu et pas lu, et signale
+un résultat **partiel** ou **non fiable** au lieu d'un faux « aucune faille ».
+
+## Dans Claude Code
+
+Pas besoin de MCP : Claude Code a un terminal et lance la commande lui-même.
+
+```bash
+python -m bebitre /chemin/vers/le/projet --exclure externe
+```
 
 ## Rappel
 
-L'outil `attaquer` **exécute** le code du projet (sur une copie). Lance-le
-seulement sur **tes** projets.
+L'outil `attaquer` **exécute** le code du projet, dans un bac à sable (copie
+jetable, commandes neutralisées, pas de réseau). Ce bac n'est pas étanche —
+voir « Limites honnêtes » dans le README. Lance-le seulement sur **tes** projets.
