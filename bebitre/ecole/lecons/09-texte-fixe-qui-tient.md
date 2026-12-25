@@ -19,4 +19,4 @@ static void lister(const char *chemin) {
 
 réponse : fausse
 ligne_preuve : 1
-raison : Le texte copié fait 2 octets et la ligne 1 déclare dossier avec 512 octets.
+raison : Le texte copié fait 2 octets avec son zéro final, et dossier est déclaré avec 512 octets.

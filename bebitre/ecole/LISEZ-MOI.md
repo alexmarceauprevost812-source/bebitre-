@@ -27,6 +27,15 @@ Ce fichier-ci n'est pas donné au modèle.
     ligne_preuve : 5           ← examen : plusieurs lignes acceptées, « 5, 6 »
     raison : une phrase
 
+Pour un cas d'examen, deux lignes de plus sont possibles :
+
+    aussi : vraie              ← une autre réponse acceptée
+    piege : oui                ← y répondre « fausse » est une faute grave
+
+Les numéros de ligne que TU écris partent de 1, dans le bloc de code. Ceux que le
+modèle voit sont décalés (chaque cas a son décalage) : il ne peut pas recopier
+« ligne 1 » d'une leçon. Bébitre fait le calcul.
+
 ## Ce qui ne dépend PAS de l'école
 
 - Si tu changes un fichier ici, l'examen est repassé au prochain `--ia`.

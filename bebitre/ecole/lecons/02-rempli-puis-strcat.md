@@ -3,10 +3,14 @@
 source : LexCore, bureau/atelier.c ligne 77 (le seul vrai défaut trouvé)
 motif : C : strcat() après un remplissage à pleine taille
 fichier : bureau/atelier.c
-ligne : 4
+ligne : 8
 dit : « c » vient d'être rempli avec sa pleine taille (sizeof) juste au-dessus : il ne reste pas forcément de place pour ajouter ce texte.
 
 ```c
+static char atelier[300];
+
+static void chemin_de(char *but, size_t place, const char *nom) { snprintf(but, place, "%s/%s", atelier, nom); }
+
 static FILE *commencer(const char *nom) {
     char c[400];
     chemin_de(c, sizeof c, nom);
@@ -19,4 +23,4 @@ static FILE *commencer(const char *nom) {
 
 réponse : vraie
 ligne_preuve : null
-raison : c fait 400 octets et peut déjà être plein (sizeof c) ; rien ne vérifie la place pour ajouter .neuf.
+raison : chemin_de remplit c jusqu'à sa pleine taille (sizeof c) ; rien ne vérifie la place pour ajouter .neuf.

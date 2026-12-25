@@ -15,5 +15,5 @@ static void defaut(void) {
 ```
 
 réponse : fausse
-ligne_preuve : 2, 3
+ligne_preuve : 2
 raison : Le texte fait 7 octets et nom en fait 32.

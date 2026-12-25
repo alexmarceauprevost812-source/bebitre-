@@ -11,6 +11,8 @@ Les trois réponses :
 - "vraie" : la destination est un tableau dont la taille est montrée, et rien dans le code montré n'empêche de la dépasser.
 - "je ne sais pas" : la place de la destination, ou la taille copiée, vient d'ailleurs et n'est pas montrée. Si la destination est un paramètre de la fonction, ou un champ d'une structure dont la taille n'est pas montrée, c'est "je ne sais pas".
 
+Si la protection dépend d'une fonction dont le code n'est pas montré, tu ne peux pas savoir ce qu'elle fait, même si son nom est rassurant : c'est "je ne sais pas". Le code des fonctions appelées, quand il est montré, compte comme le reste.
+
 ligne_preuve est le numéro de la ligne qui PROTÈGE : la borne, la vérification, ou la déclaration du tableau. Ce n'est pas la ligne signalée, sauf si la borne est écrite sur cette même ligne.
 
 Le format demandé :
