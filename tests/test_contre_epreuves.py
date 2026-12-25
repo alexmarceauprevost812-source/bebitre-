@@ -1355,6 +1355,39 @@ def test_veille_jamais_d_attaque():
 
 
 # ─────────────────────── LE README DIT LA VÉRITÉ (point 3) ───────────────────
+def test_sarif_fait_maison_sans_secret():
+    import json as _json
+    fichiers = {"config.py": f"JETON = '{FAUX_GITHUB}'\n",
+                "a.c": "#include <string.h>\nvoid f(const char *s, size_t n)\n{\n    char t[8];\n    memcpy(t, s, n);\n}\n"}
+
+    def ok():
+        with dossier(fichiers) as d:
+            res = audit(d, (1, 2), sarif=True)
+            texte = rapport.construire_sarif(res.cfg, res.trouvailles)
+            chemins = rapport.ecrire_rapports(res.cfg, res.trouvailles)
+            ecrit = chemins["sarif"].read_text(encoding="utf-8") if "sarif" in chemins else ""
+        sarif = _json.loads(texte)
+        resultats = sarif["runs"][0]["results"]
+        reelles = [t for t in res.trouvailles if t.gravite != "INFO" and t.etape not in rapport.ETAPES_CONTEXTE]
+        c = next((r for r in resultats if r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "a.c"), None)
+        secret = next((r for r in resultats if "config.py" in _json.dumps(r)), None)
+        return (sarif["version"] == "2.1.0" and len(resultats) == len(reelles) >= 2
+                and FAUX_GITHUB not in texte and FAUX_GITHUB not in ecrit and ecrit        # jamais un secret en clair
+                and c is not None and c["level"] == "note"
+                and c["locations"][0]["physicalLocation"]["region"]["startLine"] == 5
+                and secret is not None and secret["level"] == "error"
+                and all(r["ruleId"] in {x["id"] for x in sarif["runs"][0]["tool"]["driver"]["rules"]} for r in resultats)
+                and all(r["partialFingerprints"]["bebitre/v1"] for r in resultats))
+
+    def sans_option():
+        with dossier(fichiers) as d:
+            res = audit(d, (1, 2))
+            return "sarif" not in rapport.ecrire_rapports(res.cfg, res.trouvailles)
+
+    contre_epreuve("SARIF écrit par Bébitre, sans secret en clair", ok,
+                   lambda: casse(rapport, "NIVEAU_SARIF", {}), sans_option)
+
+
 def test_readme_liste_exacte_des_langages():
     """Le README donne la liste exacte des langages lus, avec leur profondeur,
     et n'écrit jamais « tous les langages »."""

@@ -61,6 +61,13 @@ def famille(question: str) -> tuple[str, int]:
         if _COMPARE.search(code[n]):
             return "borne", n
     m = _APPEL.search(code.get(alerte, ""))
+    fixe = re.search(r'\bstrcpy\s*\(\s*(\w+)\s*,\s*"([^"]*)"', code.get(alerte, ""))
+    if fixe:    # un texte fixe : il sait compter ses octets contre la taille déclarée
+        for n, t in sorted(code.items()):
+            taille = re.search(r"\b" + fixe.group(1) + r"\s*\[\s*(\d+)\s*\]", t)
+            if taille:
+                tient = len(fixe.group(2).encode("utf-8")) + 1 <= int(taille.group(1))
+                return ("texte qui tient" if tient else "texte trop long"), n
     if m:       # sa « preuve », s'il dit fausse : la ligne qui déclare le tampon
         declare = [n for n, t in sorted(code.items()) if re.search(r"\b" + m.group(1) + r"\s*\[", t)]
         if declare:
@@ -72,15 +79,16 @@ def eleve(messages: list) -> str:
     """Un FAUX élève, pour vérifier que l'école arrive bien au modèle et que
     l'examen mesure quelque chose. Il n'a aucune idée à lui :
       - sans rôle qui lui parle de JSON, il répond en phrases ;
-      - pour chaque alerte, il recopie la réponse de la première leçon qui
-        lui ressemble. Une leçon retournée, et il se trompe pareil."""
+      - pour chaque alerte, il recopie la réponse de la DERNIÈRE leçon qui
+        lui ressemble (comme un vrai petit modèle, il retient surtout la
+        fin). Une leçon retournée, et il se trompe pareil."""
     role = " ".join(m["content"] for m in messages if m["role"] == "system")
     if "JSON" not in role:
         return "Je pense que ce code est correct."
     appris: dict = {}
     for i, m in enumerate(messages[:-1]):
         if m["role"] == "user" and messages[i + 1]["role"] == "assistant":
-            appris.setdefault(famille(m["content"])[0], json.loads(messages[i + 1]["content"])["avis"])
+            appris[famille(m["content"])[0]] = json.loads(messages[i + 1]["content"])["avis"]
     genre, ligne = famille(messages[-1]["content"])
     avis = appris.get(genre, "je ne sais pas")
     return json.dumps({"avis": avis, "ligne_preuve": ligne if avis == "fausse" else None,
@@ -103,6 +111,10 @@ class Faux:
         self.redirige_vers: str | None = None
         self.panne_apres: int | None = None   # ne répond plus après N demandes
         self.capacites: list = ["completion"]  # ce que /api/show annonce (Ollama)
+        self.fin = "stop"                     # done_reason / finish_reason renvoyé
+        self.jetons_question: int | None = None   # None = une estimation honnête
+        self.refuse_schema = False            # un vieux serveur : 400 si « format » est un schéma
+        self.refus_schema = 0
         self.port = 0
 
     @property
@@ -155,15 +167,25 @@ def faux_serveur(cerveau=eleve, genre: str = "ollama", modeles=("essai",)):
             if faux.panne_apres is not None and len(faux.demandes) >= faux.panne_apres:
                 self._json({"error": "en panne"}, 500)
                 return
+            if faux.refuse_schema and isinstance(corps.get("format"), dict):
+                faux.refus_schema += 1
+                self._json({"error": "invalid format"}, 400)
+                return
             faux.demandes.append(corps)
+            lus = faux.jetons_question
+            if lus is None:
+                lus = sum(len(m["content"]) for m in corps["messages"]) // 4
             if getattr(faux.cerveau, "veut_tout", False):
                 texte = faux.cerveau(corps["messages"])
             else:
                 texte = faux.cerveau(corps["messages"][-1]["content"])
             if self.path == "/api/chat" and faux.genre == "ollama":
-                self._json({"message": {"role": "assistant", "content": texte}, "done": True})
+                self._json({"message": {"role": "assistant", "content": texte}, "done": True,
+                            "done_reason": faux.fin, "prompt_eval_count": lus, "eval_count": 30})
             elif self.path == "/v1/chat/completions" and faux.genre == "openai":
-                self._json({"choices": [{"message": {"role": "assistant", "content": texte}}]})
+                self._json({"choices": [{"message": {"role": "assistant", "content": texte},
+                                         "finish_reason": faux.fin}],
+                            "usage": {"prompt_tokens": lus, "completion_tokens": 30}})
             else:
                 self._json({"error": "inconnu"}, 404)
 

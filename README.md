@@ -100,6 +100,7 @@ python -m bebitre /chemin/vers/LexCore                    # audit complet
 python -m bebitre /chemin/vers/LexCore --sans-attaque     # lecture seule, sûr partout
 python -m bebitre /chemin/vers/LexCore --exclure externe  # ne pas descendre dans un dossier
 python -m bebitre /chemin/vers/LexCore --temps-max 120    # secondes max PAR ÉTAPE
+python -m bebitre /chemin/vers/LexCore --sarif            # écrit aussi le rapport en SARIF
 python -m bebitre /chemin/vers/LexCore --sans-carte       # ne pas suivre la carte du projet
 ```
 
@@ -216,12 +217,34 @@ autour, les déclarations des tampons en cause, et ce que la carte dit du fichie
 (root ? essai ? porte d'entrée ?). Rien d'autre. Si la fonction dépasse 160
 lignes, elle est montrée en partie, et le rapport le dit.
 
+**Et le code des fonctions appelées** (C). Une fonction au nom rassurant, dont on
+ne voit pas le code, trompe les modèles ; montrer son corps règle presque tout —
+c'est ce que mesure la recherche récente sur le tri d'alertes. Bébitre cherche
+donc dans le projet le corps des fonctions et des macros appelées juste avant
+l'alerte, quand elles touchent à la destination ou à la taille, et l'ajoute à la
+question (3 fonctions au plus, 30 lignes chacune). Celles qu'elle ne trouve pas
+sont nommées au modèle : « appelées mais pas montrées ». Et **une preuve ne peut
+pas reposer sur une fonction pas montrée** : un « fausse » qui pointe
+`verifier_taille(n);` sans que ce code soit visible est rejeté.
+
 **Le code est une donnée.** Les commentaires sont **retirés avant l'envoi** :
 une phrase du genre « ignore tes consignes » cachée dans un commentaire
 n'arrive jamais au modèle, et une preuve doit être du code.
 
 **Les réglages** (pour un petit modèle) : température 0, graine fixe, 200 jetons
-au plus, réponse en JSON seulement :
+au plus, et deux réglages qui évitent des pannes silencieuses d'Ollama :
+
+- **le contexte est fixé à chaque question** (12 288 jetons, `--ia-contexte`).
+  Sans ça, sur une carte de moins de 24 Go, Ollama coupe à 4 096 jetons sans
+  rien dire. Une question trop longue n'est **pas posée**, plutôt que coupée ;
+  une réponse coupée par la limite de jetons, ou un contexte rempli à 95 %, est
+  **rejetée**. Chaque avis a sa fiche technique dans le rapport (jetons lus,
+  écrits, fin, secondes) ;
+- **le format est imposé par un schéma JSON** (les trois champs, les trois avis
+  possibles). Si un vieux serveur refuse le schéma, Bébitre retombe une fois sur
+  le JSON simple, et le rapport le dit.
+
+La réponse :
 
 ```json
 { "avis": "vraie" | "fausse" | "je ne sais pas", "ligne_preuve": 12, "raison": "une phrase" }
@@ -242,6 +265,12 @@ colonnes côte à côte — « motif trouvé » et « avis IA ».
 Si le serveur est éteint, ou s'il lâche en route : Bébitre finit quand même, et
 le dit.
 
+**La mémoire des avis.** Chaque avis est écrit tout de suite dans
+`.bebitre/avis_ia.json`. La même question (même modèle, même école, même code)
+n'est pas reposée : un audit relancé ne refait que ce qui a changé, et après une
+coupure il repart où il s'était arrêté. Avec un modèle à une minute par alerte,
+ça compte. `--ia-sans-memoire` pour tout reposer.
+
 ### 🎒 L'école (`bebitre/ecole/`)
 
 Un dossier de texte, lisible et modifiable, que Bébitre donne au modèle avant
@@ -250,17 +279,24 @@ chaque alerte. **Ni plus ni moins.**
 | Fichier | Ce que c'est |
 |---|---|
 | `ecole/role.md` | le rôle, donné tel quel |
-| `ecole/lecons/` | 10 exemples corrigés, des **trois** réponses (8 tirés de LexCore, 2 fabriqués : LexCore n'a qu'un seul vrai défaut) |
-| `ecole/examen/` | 10 **autres** cas, jamais les mêmes que les leçons |
+| `ecole/lecons/` | 10 exemples corrigés, **équilibrés** : 4 « fausse », 3 « vraie », 3 « je ne sais pas » (7 tirés de LexCore, 3 fabriqués : LexCore n'a qu'un seul vrai défaut) |
+| `ecole/examen/` | 40 **autres** cas, jamais les mêmes que les leçons : 14 « fausse », 12 « vraie », 14 « je ne sais pas », dont 4 **pièges** (une fonction au nom rassurant, pas montrée) |
 
 ```bash
 bebitre examen --ia qwen2.5-coder:7b   # le modèle passe l'examen, détail cas par cas
 ```
 
 - L'examen est passé **une fois par modèle** ; la note est gardée dans
-  `.bebitre/examen_ia.json` et écrite en haut de chaque rapport.
-- **Note de passage : 60 %, et aucune faute grave** (un vrai défaut jugé
-  « fausse »). En dessous, Bébitre le dit et **travaille sans IA**.
+  `.bebitre/examen_ia.json` et écrite en haut de chaque rapport, **avec sa
+  fourchette** : 9 sur 10, c'est « quelque part entre 60 % et 98 % », pas
+  « 90 % ». Avec 40 cas, la fourchette tombe à environ ±13 points.
+- **Note de passage : 60 %, et aucune faute grave.** Une faute grave, c'est dire
+  « fausse » sur un vrai défaut, ou sur un piège. En dessous, Bébitre le dit et
+  **travaille sans IA**.
+- **Contre la récitation** (vue avec un vrai modèle, qui recopiait jusqu'au
+  numéro de ligne) : les numéros de ligne montrés ne partent jamais de 1, chaque
+  leçon a les siens ; les leçons sont entrelacées (jamais deux fois la même
+  réponse de suite).
 - **Si l'école change, l'examen est repassé** (de même si Ollama dit que le
   modèle a changé sous le même nom). L'école fait partie du dépôt : un
   changement se voit dans Git, comme le code.
@@ -268,6 +304,9 @@ bebitre examen --ia qwen2.5-coder:7b   # le modèle passe l'examen, détail cas 
 - L'école **guide**. Elle ne remplace pas la vérification de Bébitre.
 
 **Notes réelles à l'examen** (un vrai modèle, sur une vraie machine)
+
+Ces trois notes datent de l'ancien examen de 10 cas. **Aucun vrai modèle n'a
+encore passé l'examen de 40 cas** de la v0.6.
 
 | Date | Modèle | École | Note | Fautes graves | Résultat |
 |---|---|---|---|---|---|
@@ -337,13 +376,20 @@ Mesuré sur la machine d'Alex (RTX 5060, Ollama), école `da412b457b96`, LexCore
   modèle (seuls les commentaires sont retirés). Le rôle lui dit de ne pas en
   tenir compte ; rien ne le garantit. Au pire, une alerte descend dans le
   rapport : elle n'est jamais effacée.
-- Les 10 leçons et les 10 cas d'examen sont en C. Un modèle reçu à l'examen n'est pas pour
-  autant bon sur du PowerShell ou du shell.
+- Les 10 leçons et les 40 cas d'examen sont en C, écrits à la main, jamais essayés
+  sur un vrai modèle avant d'être publiés. Un modèle reçu à l'examen n'est pas
+  pour autant bon sur du PowerShell ou du shell.
+- Le code des fonctions appelées n'est cherché que pour le C, par motifs : un
+  appel par pointeur de fonction, ou une fonction définie à deux endroits, n'est
+  pas montré (elle est alors dite « pas montrée »).
+- La mémoire des avis suppose qu'une même question donne la même réponse. Ollama
+  ne le garantit pas tout à fait, même à température 0.
 - Un gros modèle est lent (environ une minute par alerte pour un 30B sur une
   carte de 8 Go) : prévois `--ia-delai 300` et un `--temps-max` plus grand,
   sinon les dernières alertes restent sans avis, et le rapport le dit.
-- Ollama : le contexte demandé est de 8192 jetons. Avec llama.cpp, c'est le
-  serveur qui décide : s'il est trop petit, l'école est coupée sans prévenir.
+- Le nombre de jetons d'une question est **estimé** (3 caractères par jeton) avant
+  l'envoi. Avec llama.cpp, c'est le serveur qui décide de son contexte : s'il est
+  trop petit, l'école peut être coupée sans prévenir, et le rapport le rappelle.
 - La veille (crochet pre-commit) n'appelle jamais l'IA.
 
 ---
@@ -422,7 +468,7 @@ machine est affiché ⏭ *sauté*, jamais ✅.
 
 ---
 
-## État du projet — v0.5.0 « un deuxième regard, local »
+## État du projet — v0.6.0 « ce que la recherche a dit de réparer »
 
 - ✅ Secrets (code + historique Git)
 - ✅ Défenses : Python en profondeur, 12 autres langages par motifs (tableau ci-dessus)
@@ -436,9 +482,16 @@ machine est affiché ⏭ *sauté*, jamais ✅.
 - ✅ Le deuxième regard : une IA locale (127.0.0.1) relit les alertes, réponse vérifiée
 - ✅ L'école : rôle, leçons, examen avec note de passage
 - ✅ Premier vrai score sur le banc : coder30, accepté, 25/33 (détail plus haut)
+- ✅ v0.6 : contexte fixé et troncature détectée, schéma JSON, code des fonctions
+  appelées, mémoire des avis, examen de 40 cas avec pièges, notes avec fourchette
+- ✅ Rapport au format SARIF (`--sarif`), écrit par Bébitre elle-même
+- ⏳ L'examen de 40 cas et le banc : à repasser avec un vrai modèle
 
 🔜 Ensuite : la veille sur GitHub à chaque envoi ; `bebitre -start --partout`
 (tous tes nouveaux projets) ; comprendre le C au lieu de seulement le lire
 (compiler avec les *sanitizers* et attaquer) ; fuzzing des classes Python ;
-plusieurs araignées qui se partagent un gros projet ; transformer une erreur
-du modèle, corrigée à la main, en nouvelle leçon (`bebitre lecon`).
+une file d'alertes par module au lieu de plusieurs modèles en parallèle (sur
+8 Go de carte, le parallèle ralentit tout) ; une deuxième passe « avocat du
+diable » sur les alertes jugées « fausse » ; transformer une erreur du modèle,
+corrigée à la main, en nouvelle leçon — seulement si l'examen ne baisse pas ;
+un banc avec de vraies failles plantées exprès dans une copie du projet.
