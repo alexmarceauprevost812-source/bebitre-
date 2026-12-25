@@ -341,6 +341,7 @@ la première sur l'examen de 40 cas.
 | 2026-12-25 | qwen2.5-coder:7b | `da412b457b96` (10 leçons) | 4/10 | 1 | sous la note de passage, avec une faute grave |
 | 2026-12-25 | coder30 (Qwen3-Coder 30B) | `da412b457b96` (10 leçons) | 9/10 | 0 | reçu |
 | 2026-12-25 | coder30 (Qwen3-Coder 30B) | `2a9eeb192383` (40 cas) | 32/40 | 4 | **sous la note de passage** |
+| 2026-12-25 | coder30 (Qwen3-Coder 30B) | `d29563ee7260` (40 cas, v0.6.2) | 32/40 | 0, et 5 rattrapées | reçu |
 
 **Ce que l'examen de 40 cas a montré.** Le même modèle qui avait 9/10 a fait 4
 fautes graves, toutes du même genre : il voit un test dans le code et répond
@@ -353,8 +354,12 @@ pour tomber juste.
 Deux de ces cas ont aussi montré **deux trous dans Bébitre elle-même** (elle se
 taisait sur un test à l'envers et sur un plafond trop haut) ; ils sont réparés
 en v0.6.2. Et depuis cette version, **Bébitre relit la preuve du modèle avec ses
-propres règles** (voir plus haut) : aucun modèle n'a encore repassé l'examen
-avec cette vérification.
+propres règles** (voir plus haut). Repassé avec cette vérification, le même
+modèle a donné les mêmes réponses : 32/40. Cinq fois sur les 16 vrais défauts et
+pièges de l'examen, il a dit « fausse » ; les cinq fois, Bébitre a rejeté sa
+preuve. **Il est reçu parce que la vérification le rattrape, pas parce qu'il a
+raison** : son avis seul ne suffit pas. Ses trois autres erreurs sont du côté
+prudent (il garde une alerte qu'il aurait pu écarter).
 
 Ce premier passage a montré trois manques de l'école : le modèle donnait la
 ligne signalée comme preuve au lieu de la ligne de la borne, il ne savait pas
@@ -541,7 +546,8 @@ machine est affiché ⏭ *sauté*, jamais ✅.
 - ✅ Rapport au format SARIF (`--sarif`), écrit par Bébitre elle-même
 - ✅ Contre-vérification des « fausse » (en option, à mesurer avec un vrai modèle)
 - ✅ v0.6.2 : Bébitre relit la preuve du modèle ; deux trous du lecteur de C réparés
-- ⏳ L'examen de 40 cas et le banc : à repasser avec la v0.6.2
+- ✅ coder30 repassé sur l'examen de 40 cas avec la v0.6.2 : reçu, 5 « fausse » rattrapées
+- ⏳ Le banc LexCore : à repasser avec la v0.6.2
 
 🔜 Ensuite : la veille sur GitHub à chaque envoi ; `bebitre -start --partout`
 (tous tes nouveaux projets) ; comprendre le C au lieu de seulement le lire
