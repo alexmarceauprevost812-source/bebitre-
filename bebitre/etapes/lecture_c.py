@@ -240,11 +240,52 @@ def _tout_constant(expression: str) -> bool:
     return bool(e.strip()) and all(_CONSTANTE_NOM.fullmatch(n) for n in noms)
 
 
+_SORT = re.compile(r"\s*\{?\s*(?:return|continue|break|goto|exit|abort)\b")
+
+
+def _apres_condition(fenetre: str, pos: int) -> str:
+    """Ce qui suit la parenthèse fermante de la condition qui contient `pos`
+    (« if (n < MAX) return; » → « return; »). "" si on n'est pas dans une condition."""
+    niveau = 0
+    for i in range(pos, min(len(fenetre), pos + 300)):
+        c = fenetre[i]
+        if c == "(":
+            niveau += 1
+        elif c == ")":
+            if niveau == 0:
+                return fenetre[i + 1:i + 81]
+            niveau -= 1
+        elif c in ";{" and niveau == 0:
+            return ""
+    return ""
+
+
+def _plafond(variable: str, fenetre: str, macros: "Macros"):
+    """La plus grande valeur que `variable` peut garder après un plafonnement
+    visible :  if (n > 64) n = 64;  → 64     if (n >= LONG) return;  → LONG - 1.
+    None si on ne sait pas la calculer."""
+    trouve = None
+    for m in re.finditer(r"(?<![\w.>])" + re.escape(variable) + r"\s*(>=|>)\s*([^;()&|?]+)\)", fenetre):
+        limite = macros.entier(m.group(2).strip())
+        if limite is None:
+            continue
+        suite = fenetre[m.end():m.end() + 160]
+        affecte = re.match(r"\s*\{?\s*" + re.escape(variable) + r"\s*=\s*([^;]+);", suite)
+        if affecte:
+            valeur = macros.entier(affecte.group(1).strip())
+            if valeur is not None:
+                trouve = valeur
+        elif _SORT.match(suite):
+            trouve = limite if m.group(1) == ">" else limite - 1
+    return trouve
+
+
 def _borne_variable(variable: str, fenetre: str):
     """Cherche, dans les lignes au-dessus, une borne visible sur `variable`.
     Retourne un court texte (la preuve vue) ou None."""
     motif = _motif_variable(variable)
-    if not motif.search(re.sub(r"\s+", "", fenetre)):
+    # (les deux : sans les espaces, « size_t n = … » devient « size_tn » et n disparaît)
+    if not motif.search(re.sub(r"\s+", "", fenetre)) and not motif.search(fenetre):
         return None
 
     # 1) une comparaison. Deux cas bien différents :
@@ -267,6 +308,8 @@ def _borne_variable(variable: str, fenetre: str):
             continue                      # comparé à zéro : c'est le signe, pas la taille
         petit_a_gauche = m.group(1) in ("<", "<=")
         dessous = (a_gauche and petit_a_gauche) or (a_droite and not petit_a_gauche)
+        if dessous and _SORT.match(_apres_condition(fenetre, m.end())):
+            continue      # « if (n < MAX) return; » : on ne continue que si n est GRAND. Pas une borne.
         if not dessous:
             suite = fenetre[m.end():m.end() + 240]
             accolade, point_virgule = suite.find("{"), suite.find(";")
@@ -287,6 +330,18 @@ def _borne_variable(variable: str, fenetre: str):
         ternaire = re.match(r"\s*[^;?]*\?\s*([^:;]+):\s*([^;,]+)", fenetre[m.end():m.end() + 200])
         if ternaire and _tout_constant(ternaire.group(1)) and _tout_constant(ternaire.group(2)):
             return f"{variable} = … ? {ternaire.group(1).strip()} : {ternaire.group(2).strip()}"[:70]
+        # le « plus petit des deux » écrit à la main :  n = t < MAX ? t : MAX   ou   n = t > MAX ? MAX : t
+        mini = re.match(r"\s*\(?\s*([^;?<>=]+?)\s*(<=|>=|<|>)\s*([^;?<>=]+?)\s*\)?\s*\?\s*([^:;]+?)\s*:\s*([^;,]+?)\s*;",
+                        fenetre[m.end():m.end() + 200])
+        if mini:
+            gauche_c, op, droite_c, si_vrai, si_faux = (g.strip() for g in mini.groups())
+            constante = droite_c if _tout_constant(droite_c) else gauche_c if _tout_constant(gauche_c) else None
+            if constante is not None:
+                # quand la variable dépasse la constante, c'est la constante qui doit être prise
+                variable_grande = (op in (">", ">=")) == (constante == droite_c)
+                prise = si_vrai if variable_grande else si_faux
+                if prise == constante:
+                    return f"{variable} = le plus petit de {gauche_c} et {droite_c}"[:70]
         if droite and _tout_constant(droite):
             return f"{variable} = {droite}"[:70]
 
@@ -639,7 +694,18 @@ def analyser_c_detail(contenu: str, fichier_rel: str, macros: Macros | None = No
 
         elif nom in ("memcpy", "memmove") and n == 3:
             raison = _taille_bornee(args[2], fen)
-            if raison:
+            destination, taille_v = args[0].strip(), args[2].strip()
+            place = (_taille_tableau(destination, texte[debut_fenetre(pos, 80):pos], macros)
+                     if re.fullmatch(r"[A-Za-z_]\w*", destination) else None)
+            plafond = (_plafond(taille_v, fen, macros)
+                       if raison and place is not None and re.fullmatch(r"[A-Za-z_]\w*", taille_v) else None)
+            if plafond is not None and plafond > place:
+                # Une borne existe, mais elle est plus grande que le tableau : elle ne protège pas.
+                ajouter(pos, f"{nom}() : la borne dépasse le tableau", GRAVITE_HAUTE,
+                        f"« {taille_v} » est plafonné à {plafond}, mais « {destination} » n'a que "
+                        f"{place} octets : la copie peut déborder.",
+                        f"Plafonne « {taille_v} » à la taille de « {destination} » (sizeof {destination}).")
+            elif raison:
                 if raison != "taille fixe":
                     taire(pos, f"{nom}(…, {args[2][:40]})", raison)
             else:
