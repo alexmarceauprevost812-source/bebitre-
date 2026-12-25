@@ -21,6 +21,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -40,9 +41,26 @@ from ..utils import chemin_relatif
 
 _WORKER = Path(__file__).resolve().parent.parent / "_fuzz_worker.py"
 
+# Sous-processus en cours : pour pouvoir tous les couper si on arrête l'audit.
+_ENFANTS: set = set()
+_VERROU = threading.Lock()
+_ARRET = threading.Event()
 
-def _cibles(racine_bac: Path) -> list[Path]:
-    cfg_bac = ConfigBebitre(racine=racine_bac, etapes=(2,))
+
+def couper_tout() -> None:
+    """Coupe tous les sous-processus d'attaque (arrêt demandé ou temps max)."""
+    _ARRET.set()
+    with _VERROU:
+        enfants = list(_ENFANTS)
+    for p in enfants:
+        try:
+            p.kill()
+        except OSError:
+            pass
+
+
+def _cibles(racine_bac: Path, cfg: ConfigBebitre) -> list[Path]:
+    cfg_bac = ConfigBebitre(racine=racine_bac, etapes=(2,), exclure=cfg.exclure)
     plan = recon.analyser(cfg_bac)
     return [
         c for c in plan.cibles_ordonnees()
@@ -52,7 +70,7 @@ def _cibles(racine_bac: Path) -> list[Path]:
     ]
 
 
-def _run(cfg, fichier, bac, battement, f_res, mode, budget) -> bool:
+def _run(cfg, fichier, bac, battement, f_res, mode, budget, travail=None) -> bool:
     """Lance le worker ; retourne True s'il a été coupé (délai dépassé)."""
     config_json = json.dumps({
         "nb_essais": cfg.nb_essais_par_fonction,
@@ -61,17 +79,32 @@ def _run(cfg, fichier, bac, battement, f_res, mode, budget) -> bool:
         "stress": cfg.tests_resistance,
         "timeout": cfg.timeout_attaque,
     })
+    if _ARRET.is_set():
+        return False
     try:
-        subprocess.run(
+        p = subprocess.Popen(
             [sys.executable, "-I", str(_WORKER),
              f_res, str(fichier), str(bac), config_json, battement, mode],
-            capture_output=True, timeout=budget, check=False,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            cwd=str(travail) if travail else None,
         )
-        return False
-    except subprocess.TimeoutExpired:
-        return True
     except OSError:
         return False
+    with _VERROU:
+        _ENFANTS.add(p)
+    try:
+        p.wait(timeout=budget)
+        return False
+    except subprocess.TimeoutExpired:
+        try:
+            p.kill()
+            p.wait(timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        return True
+    finally:
+        with _VERROU:
+            _ENFANTS.discard(p)
 
 
 def _lire_battement(battement: str) -> dict:
@@ -103,22 +136,18 @@ def _vider_resultats(f_res: str) -> list[dict]:
     return out
 
 
-def _attaquer_fichier(cfg, fichier, bac, limites: dict, debut: float) -> list[Trouvaille]:
+def _attaquer_fichier(cfg, fichier, bac, limites: dict, debut: float, travail=None) -> list[Trouvaille]:
     rel = chemin_relatif(fichier, bac)
     trouvailles: list[Trouvaille] = []
 
     # Temps maximum de l'étape atteint ? On le dit, on n'attaque pas en silence.
-    if cfg.budget_etape and (time.time() - debut) > cfg.budget_etape:
+    if _ARRET.is_set() or cfg.temps_ecoule():
         return [Trouvaille(
             etape="attaques", categorie=f"Non attaqué (temps max atteint) : {rel}",
             gravite=GRAVITE_INFO, fichier=rel,
-            description="Le temps maximum de l'étape 3 était écoulé avant ce fichier.",
+            description="L'étape 3 s'est arrêtée avant ce fichier : il n'a PAS été attaqué.",
             reparation="Augmente --temps-max ou exclus des dossiers (--exclure).")]
-    if cfg.sur_fichier:
-        try:
-            cfg.sur_fichier(f"attaque : {rel}")
-        except Exception:
-            pass
+    cfg.progres(f"attaque : {rel}")
 
     with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False,
                                      encoding="utf-8") as f:
@@ -129,7 +158,7 @@ def _attaquer_fichier(cfg, fichier, bac, limites: dict, debut: float) -> list[Tr
 
     # 1) Lister les fonctions (le chargement du module peut geler → coupé ici).
     budget_lister = int(cfg.timeout_attaque * 3 + 15)
-    coupe = _run(cfg, fichier, bac, battement, f_res, "--lister", budget_lister)
+    coupe = _run(cfg, fichier, bac, battement, f_res, "--lister", budget_lister, travail)
     lignes = _vider_resultats(f_res)
 
     fonctions = []
@@ -160,10 +189,19 @@ def _attaquer_fichier(cfg, fichier, bac, limites: dict, debut: float) -> list[Tr
     # 2) Attaquer chaque fonction dans son propre sous-processus.
     budget_fct = int(min(cfg.budget_par_fichier,
                          cfg.secondes_acharnement + cfg.timeout_attaque * 8 + 10))
-    for info in fonctions:
+    for k, info in enumerate(fonctions):
         nom = info.get("nom", "?")
         ligne = info.get("ligne")
-        coupe = _run(cfg, fichier, bac, battement, f_res, f"--fonction:{nom}", budget_fct)
+        if _ARRET.is_set() or cfg.temps_ecoule():
+            trouvailles.append(Trouvaille(
+                etape="attaques", categorie=f"Attaque écourtée (temps max atteint) : {rel}",
+                gravite=GRAVITE_INFO, fichier=rel,
+                description=(f"{len(fonctions) - k} fonction(s) de ce fichier n'ont PAS été "
+                            "attaquées : le temps maximum était écoulé."),
+                reparation="Augmente --temps-max."))
+            break
+        cfg.progres(f"attaque : {rel} → {nom}()")
+        coupe = _run(cfg, fichier, bac, battement, f_res, f"--fonction:{nom}", budget_fct, travail)
         for d in _vider_resultats(f_res):
             t = _trouvaille_depuis(d, rel)
             if t:
@@ -259,11 +297,14 @@ def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
             description="Les attaques ont été désactivées (bac à sable obligatoire).",
             reparation="Garde bac_a_sable=True pour exécuter l'étape 3 en sécurité.")]
 
-    trouvailles: list[Trouvaille] = []
+    trouvailles: list[Trouvaille] = cfg.tampon()
     limites: dict = {}
     debut = time.time()
-    with BacASable(cfg) as bac:
-        cibles = _cibles(bac)
+    _ARRET.clear()
+    cfg.progres("attaque : copie du projet dans le bac à sable…")
+    bas = BacASable(cfg)
+    with bas as bac:
+        cibles = _cibles(bac, cfg)
         if not cibles:
             return [Trouvaille(
                 etape="attaques", categorie="Rien à attaquer", gravite=GRAVITE_INFO,
@@ -271,11 +312,14 @@ def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
                             "Python pour l'instant (C/noyau à venir)."), reparation="")]
         n = max(1, min(int(cfg.parallele or 1), 4))
         with ThreadPoolExecutor(max_workers=n) as ex:
-            futurs = [ex.submit(_attaquer_fichier, cfg, f, bac, limites, debut)
+            futurs = [ex.submit(_attaquer_fichier, cfg, f, bac, limites, debut, bas.travail)
                       for f in cibles]
             for fut in futurs:
                 try:
                     trouvailles.extend(fut.result())
+                except KeyboardInterrupt:
+                    couper_tout()
+                    raise
                 except Exception as e:  # un fichier qui fait planter l'attaque : on le DIT
                     trouvailles.append(Trouvaille(
                         etape="attaques", categorie="⚠️ Attaque interrompue sur un fichier",

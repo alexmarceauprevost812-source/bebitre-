@@ -36,6 +36,7 @@ class ResultatAudit:
     fichiers_sautes: int = 0
     interrompu: bool = False       # une étape a planté
     zero_lu: bool = False          # aucun fichier texte lu alors qu'on scannait
+    arrete: bool = False           # arrêté avant la fin (Ctrl+C, signal)
 
     @property
     def resume(self) -> dict[str, int]:
@@ -43,6 +44,13 @@ class ResultatAudit:
 
     def triees(self) -> list[Trouvaille]:
         return trier(self.trouvailles)
+
+    @property
+    def partiel(self) -> bool:
+        """Vrai si une partie du projet n'a pas été regardée faute de temps."""
+        return self.arrete or any(
+            "temps max" in t.categorie or "arrêté avant la fin" in t.categorie
+            for t in self.trouvailles)
 
     @property
     def fiable(self) -> bool:
@@ -53,20 +61,31 @@ class ResultatAudit:
 def auditer(
     cfg: ConfigBebitre,
     sur_etape: Callable[[int, str], None] | None = None,
+    apres_etape: Callable[["ResultatAudit"], None] | None = None,
 ) -> ResultatAudit:
     """
     Fait tourner l'audit complet.
 
     `sur_etape(numero, nom)` est appelé au début de chaque étape, si fourni
     (pratique pour afficher la progression).
+    `apres_etape(resultat)` est appelé après chaque étape : c'est là qu'on
+    écrit le rapport en cours, pour ne rien perdre si l'audit est arrêté.
+
+    Si l'audit est arrêté (Ctrl+C, signal d'arrêt), on ne perd rien : on
+    retourne ce qui a déjà été trouvé, marqué comme partiel.
     """
     cfg.verifier_portee()  # garde-fou : refuse une portée dangereuse
     resultat = ResultatAudit(cfg=cfg)
 
     # Balayage robuste UNE fois (réutilisé par les étapes 1 et 2).
     # Un fichier illisible est sauté et compté, jamais fatal.
-    bal = balayage.balayer(cfg)
-    cfg._balayage = bal  # cache pour utils.parcourir_fichiers
+    cfg._balayage = None
+    try:
+        bal = balayage.obtenir(cfg)
+    except KeyboardInterrupt:
+        resultat.arrete = True
+        resultat.trouvailles.append(_arret("pendant le balayage des fichiers"))
+        return resultat
     resultat.fichiers_lus = bal.lus
     resultat.fichiers_sautes = len(bal.sautes)
 
@@ -112,8 +131,21 @@ def auditer(
         nom, fonction = NOMS_ETAPES[numero]
         if sur_etape:
             sur_etape(numero, nom)
+        cfg.debut_etape()   # le chrono de l'étape part ici
+        cfg._tampon = None
         try:
             resultat.trouvailles.extend(fonction(cfg))
+        except KeyboardInterrupt:
+            if numero == 3:
+                etape3_attaques.couper_tout()
+            # On garde ce que l'étape avait déjà trouvé avant d'être coupée.
+            if cfg._tampon:
+                resultat.trouvailles.extend(cfg._tampon)
+            resultat.arrete = True
+            resultat.trouvailles.append(_arret(f"pendant l'étape {numero} ({nom})"))
+            if apres_etape:
+                apres_etape(resultat)
+            return resultat
         except Exception as e:  # une étape qui plante ne doit pas tuer l'audit
             resultat.interrompu = True
             resultat.trouvailles.append(Trouvaille(
@@ -124,5 +156,17 @@ def auditer(
                             "Le résultat est incomplet — « aucune faille » n'est pas fiable."),
                 reparation="Relance l'audit ; si ça persiste, signale-le.",
             ))
+        if apres_etape:
+            apres_etape(resultat)
 
     return resultat
+
+
+def _arret(quand: str) -> Trouvaille:
+    return Trouvaille(
+        etape="audit", categorie="⚠️ Audit arrêté avant la fin",
+        gravite=GRAVITE_INFO,
+        description=(f"L'audit a été arrêté {quand}. Ce rapport contient ce qui avait "
+                    "déjà été trouvé ; le reste n'a PAS été regardé."),
+        reparation="Relance l'audit, au besoin sur moins de dossiers (--exclure).",
+    )

@@ -19,8 +19,7 @@ from pathlib import Path
 
 from .config import ConfigBebitre
 from .core import auditer
-from .rapport import ecrire_rapports, construire_markdown
-from .trouvaille import trier, compter_par_gravite
+from .rapport import ecrire_rapports, resume_terminal
 
 
 try:
@@ -38,74 +37,73 @@ except ImportError:  # pragma: no cover
 serveur = FastMCP("bebitre")
 
 
-def _resumer(cfg: ConfigBebitre, trouvailles) -> str:
-    compte = compter_par_gravite(trouvailles)
-    lignes = [f"Projet : {cfg.racine}", ""]
-    if not trouvailles:
-        lignes.append("Aucun problème trouvé avec les tests faits.")
-    else:
-        for grav, n in compte.items():
-            lignes.append(f"  {grav} : {n}")
-        lignes.append("")
-        lignes.append("Les plus graves :")
-        for t in [x for x in trier(trouvailles) if x.gravite != "INFO"][:12]:
-            lignes.append("  - " + t.resume_ligne())
-    return "\n".join(lignes)
+def _cfg(chemin: str, etapes: tuple, exclure: str = "", temps_max: float = 300.0, **kw) -> ConfigBebitre:
+    return ConfigBebitre(
+        racine=Path(chemin), etapes=etapes,
+        exclure=tuple(x for x in exclure.split(",") if x.strip()),
+        budget_etape=(temps_max if temps_max and temps_max > 0 else None),
+        **kw,
+    )
 
 
-@serveur.tool()
-def auditer_projet(chemin: str, etapes: str = "1,2,3,4") -> str:
-    """
-    Audit de sécurité complet d'un projet (les 4 étapes de Bébitre).
-
-    chemin : dossier du projet à auditer (un de TES projets).
-    etapes : étapes à faire, ex. "1,2,3,4" ou "1,2" pour sauter les attaques.
-
-    Retourne un résumé et écrit le rapport complet dans <projet>/.bebitre/.
-    """
-    nums = tuple(int(x) for x in etapes.split(",") if x.strip())
-    cfg = ConfigBebitre(racine=Path(chemin), etapes=nums)
+def _lancer(cfg: ConfigBebitre, ecrire: bool = True) -> str:
+    """Fait l'audit et retourne un résumé HONNÊTE (jamais de faux calme)."""
     try:
         cfg.verifier_portee()
     except ValueError as e:
         return f"⛔ {e}"
     res = auditer(cfg)
-    chemins = ecrire_rapports(cfg, res.trouvailles)
-    return _resumer(cfg, res.trouvailles) + f"\n\nRapport complet : {chemins['markdown']}"
+    texte = resume_terminal(cfg, res.trouvailles)
+    if not res.fiable:
+        texte += "\n\n⚠️ RÉSULTAT NON FIABLE (rien n'a été lu, ou une étape a planté)."
+    elif res.partiel:
+        texte += "\n\n⚠️ RÉSULTAT PARTIEL (temps maximum atteint ou audit arrêté)."
+    if ecrire:
+        chemins = ecrire_rapports(cfg, res.trouvailles)
+        texte += f"\n\nRapport complet : {chemins['markdown']}"
+    return texte
 
 
 @serveur.tool()
-def scanner_secrets(chemin: str) -> str:
+def auditer_projet(chemin: str, etapes: str = "1,2,3,4", exclure: str = "",
+                   temps_max: float = 300.0) -> str:
+    """
+    Audit de sécurité complet d'un projet (les 4 étapes de Bébitre).
+
+    chemin    : dossier du projet à auditer (un de TES projets).
+    etapes    : étapes à faire, ex. "1,2,3,4" ou "1,2" pour sauter les attaques.
+    exclure   : dossiers à ne pas regarder, séparés par des virgules (ex. "externe,build").
+    temps_max : secondes maximum par étape (0 = sans limite).
+
+    Retourne un résumé et écrit le rapport complet dans <projet>/.bebitre/.
+    """
+    nums = tuple(int(x) for x in etapes.split(",") if x.strip())
+    return _lancer(_cfg(chemin, nums, exclure, temps_max))
+
+
+@serveur.tool()
+def scanner_secrets(chemin: str, exclure: str = "", temps_max: float = 300.0) -> str:
     """Étape 1 seulement : trouver clés, jetons, mots de passe (code + Git)."""
-    cfg = ConfigBebitre(racine=Path(chemin), etapes=(1,))
-    cfg.verifier_portee()
-    res = auditer(cfg)
-    return _resumer(cfg, res.trouvailles)
+    return _lancer(_cfg(chemin, (1,), exclure, temps_max), ecrire=False)
 
 
 @serveur.tool()
-def carte_defenses(chemin: str) -> str:
+def carte_defenses(chemin: str, exclure: str = "", temps_max: float = 300.0) -> str:
     """Étape 2 seulement : carte des protections et des trous (sans exécuter le code)."""
-    cfg = ConfigBebitre(racine=Path(chemin), etapes=(2,))
-    cfg.verifier_portee()
-    res = auditer(cfg)
-    return _resumer(cfg, res.trouvailles)
+    return _lancer(_cfg(chemin, (2,), exclure, temps_max), ecrire=False)
 
 
 @serveur.tool()
-def attaquer(chemin: str, essais: int = 60, timeout: float = 5.0) -> str:
+def attaquer(chemin: str, essais: int = 60, timeout: float = 5.0, exclure: str = "",
+             temps_max: float = 300.0) -> str:
     """
     Étape 3 seulement : fuzzing. Bombarde les fonctions pour trouver crashs
     et gels. ⚠️ Exécute le code du projet, sur une COPIE (bac à sable).
     À lancer seulement sur TES projets.
     """
-    cfg = ConfigBebitre(
-        racine=Path(chemin), etapes=(3,),
-        nb_essais_par_fonction=essais, timeout_attaque=timeout,
-    )
-    cfg.verifier_portee()
-    res = auditer(cfg)
-    return _resumer(cfg, res.trouvailles)
+    return _lancer(_cfg(chemin, (3,), exclure, temps_max,
+                        nb_essais_par_fonction=essais, timeout_attaque=timeout),
+                   ecrire=False)
 
 
 @serveur.tool()

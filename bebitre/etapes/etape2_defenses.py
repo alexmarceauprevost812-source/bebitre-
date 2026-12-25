@@ -330,11 +330,21 @@ def extensions_analysees() -> set:
 
 def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
     """Lance l'étape 2 au complet."""
-    trouvailles: list[Trouvaille] = []
+    trouvailles: list[Trouvaille] = cfg.tampon()
     analyses: dict[str, int] = {}
     non_analyses: dict[str, int] = {}
     sait = extensions_analysees()
-    for chemin in parcourir_fichiers(cfg):
+    fichiers = list(parcourir_fichiers(cfg))
+    for i, chemin in enumerate(fichiers):
+        if cfg.temps_ecoule():
+            trouvailles.append(Trouvaille(
+                etape="defenses", categorie="Étape 2 arrêtée (temps max atteint)",
+                gravite=GRAVITE_INFO,
+                description=(f"Temps maximum atteint après {i} fichier(s) sur {len(fichiers)}. "
+                            f"Les {len(fichiers) - i} restants n'ont PAS été analysés ; ce qui "
+                            "précède est réel."),
+                reparation="Augmente --temps-max ou exclus des dossiers (--exclure)."))
+            break
         ext = chemin.suffix.lower()
         if ext not in sait:
             if ext in EXT_CODE:
@@ -345,11 +355,7 @@ def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
             continue
         analyses[ext] = analyses.get(ext, 0) + 1
         rel = chemin_relatif(chemin, cfg.racine)
-        if cfg.sur_fichier:
-            try:
-                cfg.sur_fichier(f"défenses : {rel}")
-            except Exception:
-                pass
+        cfg.progres(f"défenses : {rel}")
         if ext == ".py":
             trouvailles.extend(_analyser_python(contenu, rel))
             trouvailles.extend(_sql_dans_python(contenu, rel))

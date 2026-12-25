@@ -56,7 +56,7 @@ def bilan(trouvailles: list[Trouvaille]) -> dict:
             b["non_analyses"] = t.extra.get("non_analyses", {})
         if "AUCUN FICHIER LU" in t.categorie or "interrompue" in t.categorie:
             b["non_fiable"].append(t)
-        if "temps max" in t.categorie:
+        if "temps max" in t.categorie or "arrêté avant la fin" in t.categorie:
             b["partiel"].append(t)
     b["nb_non_analyses"] = sum(b["non_analyses"].values())
     return b
@@ -75,7 +75,7 @@ def verdict(trouvailles: list[Trouvaille]) -> tuple[str, bool]:
                 "Ne te fie pas à ce rapport.", False)
     reserves = []
     if b["partiel"]:
-        reserves.append("l'audit a été arrêté par le temps maximum (résultat partiel)")
+        reserves.append("l'audit n'est pas allé au bout (temps maximum ou arrêt) — résultat PARTIEL")
     if b["nb_non_analyses"]:
         detail = ", ".join(f"{n} {e}" for e, n in
                            sorted(b["non_analyses"].items(), key=lambda x: -x[1]))
@@ -255,11 +255,15 @@ def construire_json(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> str:
     return json.dumps(data, ensure_ascii=False, indent=2)
 
 
-def ecrire_rapports(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> dict[str, Path]:
-    """Écrit le rapport en Markdown et en JSON. Retourne les chemins."""
+def ecrire_rapports(cfg: ConfigBebitre, trouvailles: list[Trouvaille],
+                    horodatage: str | None = None) -> dict[str, Path]:
+    """Écrit le rapport en Markdown et en JSON. Retourne les chemins.
+
+    Avec le même `horodatage`, on réécrit les mêmes fichiers : ça permet de
+    sauvegarder le rapport après chaque étape sans en créer dix."""
     dossier = cfg.dossier_rapports
     dossier.mkdir(parents=True, exist_ok=True)
-    horodatage = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    horodatage = horodatage or _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     md = construire_markdown(cfg, trouvailles)
 
     chemin_md = dossier / f"rapport_{horodatage}.md"

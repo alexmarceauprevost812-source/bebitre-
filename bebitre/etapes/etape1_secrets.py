@@ -14,6 +14,7 @@ nouvelle chez le fournisseur (GitHub, Stripe, etc.).
 
 from __future__ import annotations
 
+import bisect
 import re
 import subprocess
 from pathlib import Path
@@ -23,8 +24,10 @@ from ..config import (
     GRAVITE_CRITIQUE,
     GRAVITE_HAUTE,
     GRAVITE_MOYENNE,
+    GRAVITE_INFO,
 )
 from ..trouvaille import Trouvaille
+from ..balayage import obtenir
 from ..utils import (
     chemin_relatif,
     entropie_shannon,
@@ -61,10 +64,61 @@ MOTIF_AFFECTATION = re.compile(
        auth[_-]?token|client[_-]?secret|private[_-]?key|db[_-]?pass|
        mot[_-]?de[_-]?passe|motdepasse|mdp|cle[_-]?api|cle[_-]?secrete|jeton)
     \w*
-    \s*[:=]\s*
-    (['"])(?P<valeur>[^'"]{6,})\2
+    [ \t]*[:=][ \t]*
+    (['"])(?P<valeur>[^'"\n]{6,})\2
     """
 )
+
+# Mots qui doivent apparaître (en minuscules) pour qu'une affectation soit possible.
+MOTS_AFFECTATION = (
+    "password", "passwd", "pwd", "secret", "token", "api_key", "api-key", "apikey",
+    "access_key", "access-key", "accesskey", "private_key", "private-key", "privatekey",
+    "db_pass", "db-pass", "dbpass", "mot_de_passe", "mot-de-passe", "motdepasse", "mdp",
+    "cle_api", "cle-api", "cleapi", "cle_secrete", "cle-secrete", "clesecrete", "jeton",
+)
+
+# Bouts de texte qui DOIVENT être présents pour qu'un motif puisse matcher.
+# Chercher un bout de texte brut est ~10× plus rapide qu'un motif : sur un
+# fichier propre, on ne lance presque aucun motif.
+LITTERAUX = {
+    "Clé AWS (Access Key ID)": ("AKIA",),
+    "Jeton GitHub": ("ghp_", "gho_", "ghu_", "ghs_", "ghr_"),
+    "Jeton GitHub (PAT fin)": ("github_pat_",),
+    "Clé OpenAI": ("sk-",),
+    "Clé Anthropic": ("sk-ant-",),
+    "Clé Stripe (live)": ("sk_live_", "rk_live_"),
+    "Clé Stripe (test)": ("sk_test_", "rk_test_"),
+    "Clé Google API": ("AIza",),
+    "Jeton Slack": ("xox",),
+    "Jeton Supabase (service_role / JWT)": ("eyJ",),
+    "Clé privée": ("PRIVATE KEY-----",),
+    "Jeton Vercel / générique long": ("vercel_", "vc_"),
+    "Chaîne de connexion BD": ("://",),
+    "Jeton Telegram Bot": (":",),
+}
+
+
+def motifs_possibles(texte: str) -> list:
+    """Les motifs dont un bout de texte obligatoire est présent."""
+    return [(n, m, g) for n, m, g in MOTIFS
+            if any(lit in texte for lit in LITTERAUX.get(n, ("",)))]
+
+
+class _Lignes:
+    """Retrouve le numéro de ligne d'une position, calculé seulement au besoin."""
+
+    def __init__(self, contenu: str):
+        self.contenu = contenu
+        self.debuts = None
+
+    def numero(self, position: int) -> int:
+        if self.debuts is None:
+            self.debuts = [0]
+            trouve = self.contenu.find("\n")
+            while trouve != -1:
+                self.debuts.append(trouve + 1)
+                trouve = self.contenu.find("\n", trouve + 1)
+        return bisect.bisect_right(self.debuts, position)
 
 # Valeurs qu'on ignore (ce ne sont pas de vrais secrets)
 FAUX_POSITIFS = {
@@ -74,8 +128,7 @@ FAUX_POSITIFS = {
     "true", "false", "secret", "token", "123456", "password123",
 }
 
-# Un nom de fichier .env mérite toujours un coup d'œil.
-NOMS_SENSIBLES = (".env", ".env.local", ".env.production", "id_rsa", "id_ed25519", ".pem")
+MOTIF_CHAINE = re.compile(r"""['"]([A-Za-z0-9_\-+/=]{24,})['"]""")
 
 
 def _est_faux_positif(valeur: str) -> bool:
@@ -92,36 +145,42 @@ def _est_faux_positif(valeur: str) -> bool:
 
 
 def _scanner_texte(contenu: str, fichier_rel: str) -> list[Trouvaille]:
+    """Cherche les secrets dans un fichier, sur le texte entier d'un coup."""
     trouvailles: list[Trouvaille] = []
-    lignes = contenu.splitlines()
+    lignes = _Lignes(contenu)
+    lignes_touchees: set[int] = set()
 
-    for num, ligne in enumerate(lignes, start=1):
-        # 1) Motifs de secrets connus
-        for nom, motif, gravite in MOTIFS:
-            for m in motif.finditer(ligne):
-                brut = m.group(0)
-                trouvailles.append(Trouvaille(
-                    etape="secrets",
-                    categorie=nom,
-                    gravite=gravite,
-                    fichier=fichier_rel,
-                    ligne=num,
-                    description=f"Un secret de type « {nom} » est écrit en clair dans le code.",
-                    reparation=(
-                        "Sors cette valeur du code : mets-la dans une variable "
-                        "d'environnement (.env non suivi par Git) et lis-la avec "
-                        "os.getenv(...). Puis RÉVOQUE la clé chez le fournisseur et "
-                        "génères-en une nouvelle — elle reste dans l'historique Git."
-                    ),
-                    preuve=f"{nom} : {masquer(brut, 6, 4)}",
-                ))
+    # 1) Motifs de secrets connus (seulement ceux dont le texte obligatoire est là)
+    for nom, motif, gravite in motifs_possibles(contenu):
+        for m in motif.finditer(contenu):
+            num = lignes.numero(m.start())
+            lignes_touchees.add(num)
+            trouvailles.append(Trouvaille(
+                etape="secrets",
+                categorie=nom,
+                gravite=gravite,
+                fichier=fichier_rel,
+                ligne=num,
+                description=f"Un secret de type « {nom} » est écrit en clair dans le code.",
+                reparation=(
+                    "Sors cette valeur du code : mets-la dans une variable "
+                    "d'environnement (.env non suivi par Git) et lis-la avec "
+                    "os.getenv(...). Puis RÉVOQUE la clé chez le fournisseur et "
+                    "génères-en une nouvelle — elle reste dans l'historique Git."
+                ),
+                preuve=f"{nom} : {masquer(m.group(0), 6, 4)}",
+            ))
 
-        # 2) Affectations password = "..." / token = "..."
-        for m in MOTIF_AFFECTATION.finditer(ligne):
+    # 2) Affectations password = "..." / jeton = "..."
+    minuscules = contenu.lower()
+    if any(mot in minuscules for mot in MOTS_AFFECTATION):
+        for m in MOTIF_AFFECTATION.finditer(contenu):
             valeur = m.group("valeur")
             if _est_faux_positif(valeur):
                 continue
             nom_champ = m.group(1)
+            num = lignes.numero(m.start())
+            lignes_touchees.add(num)
             trouvailles.append(Trouvaille(
                 etape="secrets",
                 categorie="Mot de passe / secret en dur",
@@ -137,68 +196,65 @@ def _scanner_texte(contenu: str, fichier_rel: str) -> list[Trouvaille]:
             ))
 
     # 3) Chaînes à haute entropie (secrets inconnus)
-    deja = {(t.ligne) for t in trouvailles}
-    motif_chaine = re.compile(r"""['"]([A-Za-z0-9_\-+/=]{24,})['"]""")
-    for num, ligne in enumerate(lignes, start=1):
-        if num in deja:
+    for m in MOTIF_CHAINE.finditer(contenu):
+        candidat = m.group(1)
+        if len(candidat) < 28 or _est_faux_positif(candidat):
             continue
-        for m in motif_chaine.finditer(ligne):
-            candidat = m.group(1)
-            if _est_faux_positif(candidat):
-                continue
-            ent = entropie_shannon(candidat)
-            if ent >= 4.3 and len(candidat) >= 28:
-                trouvailles.append(Trouvaille(
-                    etape="secrets",
-                    categorie="Chaîne suspecte (haute entropie)",
-                    gravite=GRAVITE_MOYENNE,
-                    fichier=fichier_rel,
-                    ligne=num,
-                    description=(
-                        "Une longue chaîne très aléatoire est écrite en dur. "
-                        "Ça ressemble à un secret (clé ou jeton)."
-                    ),
-                    reparation=(
-                        "Vérifie si c'est un secret. Si oui, sors-le dans une variable "
-                        "d'environnement et révoque-le. Si c'est un hash public ou un ID "
-                        "sans danger, tu peux l'ignorer."
-                    ),
-                    preuve=f"entropie={ent:.1f} : {masquer(candidat, 5, 3)}",
-                ))
+        ent = entropie_shannon(candidat)
+        if ent < 4.3:
+            continue
+        num = lignes.numero(m.start())
+        if num in lignes_touchees:
+            continue
+        trouvailles.append(Trouvaille(
+            etape="secrets",
+            categorie="Chaîne suspecte (haute entropie)",
+            gravite=GRAVITE_MOYENNE,
+            fichier=fichier_rel,
+            ligne=num,
+            description=(
+                "Une longue chaîne très aléatoire est écrite en dur. "
+                "Ça ressemble à un secret (clé ou jeton)."
+            ),
+            reparation=(
+                "Vérifie si c'est un secret. Si oui, sors-le dans une variable "
+                "d'environnement et révoque-le. Si c'est un hash public ou un ID "
+                "sans danger, tu peux l'ignorer."
+            ),
+            preuve=f"entropie={ent:.1f} : {masquer(candidat, 5, 3)}",
+        ))
     return trouvailles
 
 
 def _scanner_noms_sensibles(cfg: ConfigBebitre) -> list[Trouvaille]:
-    """Repère les fichiers dont le NOM est sensible (.env, id_rsa, .pem)."""
+    """Repère les fichiers dont le NOM est sensible (.env, id_rsa, .pem).
+    La liste vient du balayage (un seul parcours du disque, protégé)."""
     trouvailles: list[Trouvaille] = []
-    # .env suivi par Git ?
+    sensibles = obtenir(cfg).sensibles
+    if not sensibles:
+        return trouvailles
     suivis_par_git = _fichiers_suivis_par_git(cfg.racine)
-    for chemin in cfg.racine.rglob("*"):
-        if not chemin.is_file():
-            continue
-        if any(part == ".git" for part in chemin.parts):
-            continue
+    for chemin in sensibles:
         nom = chemin.name
-        if nom.endswith(NOMS_SENSIBLES) or nom in NOMS_SENSIBLES:
-            rel = chemin_relatif(chemin, cfg.racine)
-            suivi = rel in suivis_par_git
-            trouvailles.append(Trouvaille(
-                etape="secrets",
-                categorie="Fichier sensible",
-                gravite=GRAVITE_CRITIQUE if suivi else GRAVITE_MOYENNE,
-                fichier=rel,
-                description=(
-                    f"Le fichier « {nom} » contient souvent des secrets."
-                    + (" Il est SUIVI par Git (il va sur GitHub)." if suivi else
-                       " Il n'est pas suivi par Git (bien), mais reste à surveiller.")
-                ),
-                reparation=(
-                    "Ajoute-le à .gitignore. S'il a déjà été poussé sur Git, "
-                    "retire-le de l'historique et révoque les secrets qu'il contenait."
-                    if suivi else
-                    "Garde-le hors de Git (vérifie qu'il est bien dans .gitignore)."
-                ),
-            ))
+        rel = chemin_relatif(chemin, cfg.racine).replace("\\", "/")
+        suivi = rel in suivis_par_git
+        trouvailles.append(Trouvaille(
+            etape="secrets",
+            categorie="Fichier sensible",
+            gravite=GRAVITE_CRITIQUE if suivi else GRAVITE_MOYENNE,
+            fichier=rel,
+            description=(
+                f"Le fichier « {nom} » contient souvent des secrets."
+                + (" Il est SUIVI par Git (il va sur GitHub)." if suivi else
+                   " Il n'est pas suivi par Git (bien), mais reste à surveiller.")
+            ),
+            reparation=(
+                "Ajoute-le à .gitignore. S'il a déjà été poussé sur Git, "
+                "retire-le de l'historique et révoque les secrets qu'il contenait."
+                if suivi else
+                "Garde-le hors de Git (vérifie qu'il est bien dans .gitignore)."
+            ),
+        ))
     return trouvailles
 
 
@@ -215,7 +271,8 @@ def _fichiers_suivis_par_git(racine: Path) -> set[str]:
     return set()
 
 
-def _scanner_historique_git(cfg: ConfigBebitre, max_lignes: int = 200_000) -> list[Trouvaille]:
+def _scanner_historique_git(cfg: ConfigBebitre, max_lignes: int = 200_000,
+                             delai: float = 120.0) -> list[Trouvaille]:
     """
     Cherche des secrets dans les lignes AJOUTÉES à travers tout l'historique.
     Un secret effacé aujourd'hui est encore là dans un vieux commit.
@@ -227,8 +284,16 @@ def _scanner_historique_git(cfg: ConfigBebitre, max_lignes: int = 200_000) -> li
         proc = subprocess.run(
             ["git", "-C", str(racine), "log", "--all", "-p", "-U0",
              "--no-color", "--diff-filter=AM"],
-            capture_output=True, text=True, timeout=120,
+            capture_output=True, text=True, timeout=max(1.0, delai),
+            encoding="utf-8", errors="replace",
         )
+    except subprocess.TimeoutExpired:
+        return [Trouvaille(
+            etape="secrets", categorie="Historique Git non fouillé (temps max atteint)",
+            gravite=GRAVITE_INFO,
+            description=("L'historique Git est trop gros pour le temps accordé : il n'a "
+                        "PAS été fouillé. Un vieux secret peut encore s'y cacher."),
+            reparation="Relance avec un --temps-max plus grand pour fouiller l'historique.")]
     except (OSError, subprocess.SubprocessError):
         return []
     if proc.returncode != 0:
@@ -250,7 +315,7 @@ def _scanner_historique_git(cfg: ConfigBebitre, max_lignes: int = 200_000) -> li
         if not ligne.startswith("+"):
             continue
         contenu = ligne[1:]
-        for nom, motif, gravite in MOTIFS:
+        for nom, motif, gravite in motifs_possibles(contenu):
             for m in motif.finditer(contenu):
                 brut = m.group(0)
                 cle = f"{nom}:{masquer(brut, 6, 4)}"
@@ -280,20 +345,33 @@ def _scanner_historique_git(cfg: ConfigBebitre, max_lignes: int = 200_000) -> li
 
 def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
     """Lance l'étape 1 au complet."""
-    trouvailles: list[Trouvaille] = []
+    trouvailles: list[Trouvaille] = cfg.tampon()
 
     # a) Le code actuel
-    for chemin in parcourir_fichiers(cfg):
+    fichiers = obtenir(cfg).fichiers
+    for i, chemin in enumerate(fichiers):
+        if cfg.temps_ecoule():
+            trouvailles.append(Trouvaille(
+                etape="secrets", categorie="Étape 1 arrêtée (temps max atteint)",
+                gravite=GRAVITE_INFO,
+                description=(f"Temps maximum atteint après {i} fichier(s) sur {len(fichiers)}. "
+                            f"Les {len(fichiers) - i} restants n'ont PAS été fouillés ; ce qui "
+                            "précède est réel."),
+                reparation="Augmente --temps-max ou exclus des dossiers (--exclure)."))
+            return trouvailles
+        rel = chemin_relatif(chemin, cfg.racine)
+        cfg.progres(f"secrets : {rel}")
         contenu = lire_texte(chemin)
         if contenu is None:
             continue
-        rel = chemin_relatif(chemin, cfg.racine)
         trouvailles.extend(_scanner_texte(contenu, rel))
 
     # b) Les fichiers au nom sensible
     trouvailles.extend(_scanner_noms_sensibles(cfg))
 
-    # c) L'historique Git
-    trouvailles.extend(_scanner_historique_git(cfg))
+    # c) L'historique Git (avec le temps qu'il reste)
+    cfg.progres("secrets : historique Git…")
+    reste = cfg.temps_restant()
+    trouvailles.extend(_scanner_historique_git(cfg, delai=120.0 if reste is None else reste))
 
     return trouvailles

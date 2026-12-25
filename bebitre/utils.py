@@ -10,12 +10,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Iterator
 
-from .config import (
-    DOSSIERS_IGNORES,
-    EXTENSIONS_BINAIRES,
-    TAILLE_MAX_FICHIER,
-    ConfigBebitre,
-)
+from .config import ConfigBebitre
 
 
 def parcourir_fichiers(cfg: ConfigBebitre) -> Iterator[Path]:
@@ -26,11 +21,8 @@ def parcourir_fichiers(cfg: ConfigBebitre) -> Iterator[Path]:
     est sauté et compté, jamais fatal. Si le balayage a déjà été fait pour cet
     audit (mis en cache sur cfg), on le réutilise au lieu de re-parcourir.
     """
-    bal = getattr(cfg, "_balayage", None)
-    if bal is None:
-        from .balayage import balayer
-        bal = balayer(cfg)
-    for chemin in bal.fichiers:
+    from .balayage import obtenir
+    for chemin in obtenir(cfg).fichiers:
         yield chemin
 
 

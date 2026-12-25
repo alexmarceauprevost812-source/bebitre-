@@ -11,6 +11,7 @@ les RÉPARER, pas pour fabriquer une arme réutilisable ailleurs.
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -93,11 +94,13 @@ class ConfigBebitre:
     # Nombre de fichiers attaqués en parallèle (2 cœurs par défaut).
     parallele: int = 2
 
-    # Temps maximum (secondes) pour UNE étape ; None = pas de limite.
-    # Quand il est atteint, on garde ce qui a déjà été trouvé (morceau 6).
-    budget_etape: float | None = None
+    # Temps maximum (secondes) pour UNE étape ; None ou 0 = pas de limite.
+    # Quand il est atteint, l'étape s'arrête, garde ce qu'elle a trouvé, et le
+    # rapport dit que le résultat est partiel.
+    budget_etape: float | None = 300.0
 
-    # Dossiers supplémentaires à exclure (ex. "externe", "build") (morceau 6).
+    # Dossiers à exclure à ta demande. Un nom simple ("externe") exclut tout
+    # dossier de ce nom ; un chemin ("externe/mingw") exclut ce dossier précis.
     exclure: tuple[str, ...] = ()
 
     # Fonction appelée avec le chemin du fichier en cours (progression).
@@ -120,6 +123,53 @@ class ConfigBebitre:
         else:
             self.dossier_rapports = Path(self.dossier_rapports).resolve()
         self.chemins_autorises = [Path(c).resolve() for c in self.chemins_autorises]
+        self.exclure = tuple(
+            e.strip().replace("\\", "/").strip("/")
+            for e in (self.exclure or ()) if e and e.strip().strip("/\\")
+        )
+        self._fin_etape = None
+        self._tampon = None
+
+    # -- Exclusions et temps ------------------------------------------------
+
+    def est_exclu(self, rel_posix: str) -> bool:
+        """Vrai si ce dossier (chemin relatif, avec des /) est exclu à ta demande."""
+        rel = rel_posix.strip("/")
+        morceaux = rel.split("/")
+        for e in self.exclure:
+            if "/" in e:
+                if rel == e or rel.startswith(e + "/"):
+                    return True
+            elif e in morceaux:
+                return True
+        return False
+
+    def debut_etape(self) -> None:
+        """Démarre le chrono de l'étape."""
+        self._fin_etape = (time.time() + self.budget_etape) if self.budget_etape else None
+
+    def temps_ecoule(self) -> bool:
+        return self._fin_etape is not None and time.time() > self._fin_etape
+
+    def temps_restant(self) -> float | None:
+        if self._fin_etape is None:
+            return None
+        return max(0.0, self._fin_etape - time.time())
+
+    def tampon(self) -> list:
+        """Liste où l'étape en cours dépose ses trouvailles au fur et à mesure.
+        Si l'audit est arrêté en plein milieu, le chef d'orchestre la récupère :
+        rien de ce qui a déjà été trouvé n'est perdu."""
+        self._tampon = []
+        return self._tampon
+
+    def progres(self, message: str) -> None:
+        """Signale le fichier en cours (si quelqu'un écoute)."""
+        if self.sur_fichier:
+            try:
+                self.sur_fichier(message)
+            except Exception:
+                pass
 
     # -- Garde-fous ---------------------------------------------------------
 

@@ -9,6 +9,8 @@ le faux calme.
 Ici, la règle est simple : un fichier illisible est **sauté et compté**, il
 n'arrête jamais le balayage. On garde la liste de ce qui a été lu et de ce
 qui a été sauté (avec la raison), pour que le rapport dise toujours la vérité.
+
+Le projet est parcouru UNE seule fois ; tout le monde réutilise ce résultat.
 """
 
 from __future__ import annotations
@@ -24,11 +26,16 @@ from .config import (
     ConfigBebitre,
 )
 
+# Fichiers dont le NOM seul mérite un coup d'œil (souvent pleins de secrets).
+NOMS_SENSIBLES = (".env", ".env.local", ".env.production", "id_rsa", "id_ed25519", ".pem")
+
 
 @dataclass
 class ResultatBalayage:
     fichiers: list[Path] = field(default_factory=list)   # fichiers texte lisibles
     sautes: list[tuple[str, str]] = field(default_factory=list)  # (chemin, raison)
+    sensibles: list[Path] = field(default_factory=list)  # .env, id_rsa, .pem…
+    exclus: list[str] = field(default_factory=list)      # dossiers exclus à la demande
     nb_binaires: int = 0
 
     @property
@@ -36,10 +43,10 @@ class ResultatBalayage:
         return len(self.fichiers)
 
 
-def _rel(chemin: Path, racine: Path) -> str:
+def _rel(chemin, racine: Path) -> str:
     try:
-        return str(chemin.resolve().relative_to(racine.resolve()))
-    except (ValueError, OSError):
+        return os.path.relpath(chemin, racine).replace("\\", "/")
+    except ValueError:
         return str(chemin)
 
 
@@ -49,15 +56,29 @@ def balayer(cfg: ConfigBebitre) -> ResultatBalayage:
     racine = cfg.racine
 
     def sur_erreur(err: OSError) -> None:
-        # Un dossier illisible : on le note et on continue.
         nom = getattr(err, "filename", "") or "(dossier)"
-        res.sautes.append((str(nom), f"dossier illisible ({type(err).__name__})"))
+        res.sautes.append((_rel(nom, racine), f"dossier illisible ({type(err).__name__})"))
 
     for dossier, sous_dossiers, fichiers in os.walk(racine, onerror=sur_erreur, followlinks=False):
-        # On élague les dossiers de bruit (en place, pour ne pas y descendre).
-        sous_dossiers[:] = [d for d in sous_dossiers if d not in DOSSIERS_IGNORES]
+        rel_dossier = _rel(dossier, racine)
+        cfg.progres(f"balayage : {rel_dossier}")
+
+        # On élague (en place) : dossiers de bruit + dossiers exclus à la demande.
+        gardes = []
+        for d in sous_dossiers:
+            if d in DOSSIERS_IGNORES:
+                continue
+            rel_d = d if rel_dossier in (".", "") else f"{rel_dossier}/{d}"
+            if cfg.est_exclu(rel_d):
+                res.exclus.append(rel_d)
+                continue
+            gardes.append(d)
+        sous_dossiers[:] = gardes
+
         for nom in fichiers:
             chemin = Path(dossier) / nom
+            if nom.endswith(NOMS_SENSIBLES) or nom in NOMS_SENSIBLES:
+                res.sensibles.append(chemin)
             if chemin.suffix.lower() in EXTENSIONS_BINAIRES:
                 res.nb_binaires += 1
                 continue
@@ -86,3 +107,12 @@ def balayer(cfg: ConfigBebitre) -> ResultatBalayage:
             res.fichiers.append(chemin)
 
     return res
+
+
+def obtenir(cfg: ConfigBebitre) -> ResultatBalayage:
+    """Le balayage de cet audit (fait une fois, gardé en cache sur cfg)."""
+    bal = getattr(cfg, "_balayage", None)
+    if bal is None:
+        bal = balayer(cfg)
+        cfg._balayage = bal
+    return bal
