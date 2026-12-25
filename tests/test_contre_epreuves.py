@@ -517,6 +517,67 @@ $mdp = Read-Host -AsSecureString
                      "suppression récursive forcée d'un chemin variable"], propre)
 
 
+def test_langage_shell():
+    piege = """#!/bin/sh
+curl -fsSL https://exemple.test/installe.sh | sh
+echo "$MDP" | sudo -S apt-get install -y truc
+eval $COMMANDE
+rm -rf $DOSSIER/tmp
+curl -k https://exemple.test/fichier -o f
+chmod 777 /srv/donnees
+"""
+    propre = """#!/bin/sh
+# curl https://x | sh  (dans un commentaire : ignoré)
+set -eu
+xclock -update 1 &
+eval "$(ssh-agent -s)"
+rm -rf -- "${DOSSIER:?}/tmp"
+rm -rf "$tmp"
+rm -f build/*.o
+curl -fsSL https://exemple.test/fichier -o fichier
+sha256sum -c fichier.sha256
+chmod 755 lancer.sh
+"""
+    epreuve_langage("Shell", "installe.sh", piege,
+                    ["télécharge puis exécute", "mot de passe donné à sudo par un tube",
+                     "eval sur une variable", "rm -r sur une variable sans guillemets",
+                     "vérification TLS désactivée", "droits ouverts à tous (chmod 777)"], propre)
+
+
+def test_langage_javascript():
+    piege = """const { exec, spawn } = require('child_process');
+function f(entree, el, url) {
+  eval(entree);
+  const g = new Function(entree);
+  exec(`convert ${entree} sortie.png`);
+  spawn('ls', [entree], { shell: true });
+  el.innerHTML = entree;
+  fenetre.postMessage(jeton, '*');
+  https.get(url, { rejectUnauthorized: false });
+  serveur.listen(3000, '0.0.0.0');
+}
+"""
+    propre = """// eval(x) dans un commentaire : ignoré
+const { execFile } = require('child_process');
+function f(entree, el, texte) {
+  const m = /a(b)/.exec(texte);          // RegExp.exec : rien à voir avec le shell
+  execFile('convert', [entree, 'sortie.png']);
+  el.textContent = entree;
+  el.innerHTML = '';
+  el.innerHTML = DOMPurify.sanitize(entree);
+  const donnees = JSON.parse(texte);
+  fenetre.postMessage(donnees, 'https://exemple.test');
+  serveur.listen(3000, '127.0.0.1');
+  const url = "http://exemple.test/a";  // les deux barres d'une adresse ne sont pas un commentaire
+}
+"""
+    epreuve_langage("JavaScript/TypeScript", "app.js", piege,
+                    ["eval / new Function", "commande shell construite (child_process)",
+                     "spawn avec shell: true", "vérification TLS désactivée",
+                     "HTML écrit sans nettoyage (risque XSS)", "postMessage envoyé à n'importe qui",
+                     "écoute sur toutes les interfaces"], propre)
+
+
 def test_script_sans_extension():
     """Un script sans extension est reconnu par sa première ligne (#!)."""
     def trouve():

@@ -263,32 +263,18 @@ REP_SQL = ("Utilise des requêtes paramétrées (placeholders ?, %s, $1 passés 
 JS = {".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs"}
 WEB = JS | {".html", ".htm", ".vue", ".svelte"}
 
+# (Le JavaScript et le shell sont maintenant lus par bebitre/etapes/lecture_motifs.py.)
 MOTIFS_TEXTE: list[tuple[str, re.Pattern, str, str, str, set]] = [
     ("Exécution dynamique (eval)",
      re.compile(r"\beval\s*\("), GRAVITE_HAUTE,
      "eval() exécute du texte comme du code. Dangereux avec une entrée extérieure.",
-     "Évite eval(). Utilise JSON.parse pour des données, ou une vraie logique.",
-     JS | {".php", ".rb"}),
-    ("eval dans un script shell",
-     re.compile(r"^\s*eval\s+[\"'$]"), GRAVITE_MOYENNE,
-     "eval exécute une chaîne comme une commande. Dangereux si elle contient une entrée extérieure.",
-     "Évite eval ; appelle la commande directement avec ses arguments entre guillemets.",
-     {".sh", ".bash"}),
-    ("innerHTML (risque XSS)",
-     re.compile(r"\.innerHTML\s*="), GRAVITE_MOYENNE,
-     "Écrire dans innerHTML avec du contenu non nettoyé permet d'injecter du HTML/JS (XSS).",
-     "Utilise textContent, ou nettoie le HTML (DOMPurify) avant de l'insérer.",
-     WEB),
-    ("child_process avec shell",
-     re.compile(r"child_process|\bexecSync\s*\("), GRAVITE_HAUTE,
-     "Lancer une commande shell depuis Node : risque d'injection de commande.",
-     "Utilise execFile/spawn avec une liste d'arguments, pas une chaîne shell.",
-     JS),
+     "Évite eval(). Utilise un vrai parseur ou une vraie logique.",
+     {".php", ".rb"}),
     ("Écoute sur toutes les interfaces",
      re.compile(r"['\"]0\.0\.0\.0['\"]"), GRAVITE_BASSE,
      "Le service écoute sur toutes les interfaces réseau (accessible de l'extérieur).",
      "Si c'est local, écoute sur 127.0.0.1. Sinon, protège l'accès (pare-feu, auth).",
-     JS | {".go", ".java", ".rb", ".php"}),
+     {".go", ".java", ".rb", ".php"}),
 ]
 
 # Langages où on cherche du SQL assemblé (en plus du Python).
@@ -348,6 +334,11 @@ def extensions_analysees() -> set:
     return {".py"} | EXT_MOTIFS | EXT_C | lecture_motifs.extensions_lues()
 
 
+def sait_lire(ext: str, nom: str = "") -> bool:
+    """Vrai si l'étape 2 sait analyser ce fichier (par son extension ou son nom)."""
+    return ext in extensions_analysees() or nom in lecture_motifs.noms_lus()
+
+
 def analyser_contenu(contenu: str, rel: str, ext: str, macros=None):
     """Analyse UN fichier déjà lu. Retourne (trouvailles, appels_tus).
     Sert à l'étape 2 et à la veille (crochet pre-commit)."""
@@ -356,7 +347,7 @@ def analyser_contenu(contenu: str, rel: str, ext: str, macros=None):
     if ext in EXT_C:
         return analyser_c_detail(contenu, rel, macros)
     trouvailles = _analyser_texte(contenu, rel, ext) if ext in EXT_MOTIFS else []
-    langage = lecture_motifs.langage_de(ext)
+    langage = lecture_motifs.langage_de(ext, nom=re.split(r"[\\/]", rel)[-1])
     if langage:
         trouvailles.extend(lecture_motifs.analyser(contenu, rel, langage))
     return trouvailles, []
@@ -405,7 +396,7 @@ def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
     analyses: dict[str, int] = {}
     non_analyses: dict[str, int] = {}
     tus: list[dict] = []
-    sait = extensions_analysees()
+    sait, noms = extensions_analysees(), lecture_motifs.noms_lus()
     fichiers = list(parcourir_fichiers(cfg))
     cfg.progres("défenses : lecture des #define…")
     macros = macros_du_projet(cfg, fichiers)
@@ -420,14 +411,15 @@ def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
                 reparation="Augmente --temps-max ou exclus des dossiers (--exclure)."))
             break
         ext = extension_effective(chemin)
-        if ext not in sait:
+        if not (ext in sait or chemin.name in noms):
             if ext in EXT_CODE:
                 non_analyses[ext] = non_analyses.get(ext, 0) + 1
             continue
         contenu = lire_texte(chemin)
         if contenu is None:
             continue
-        analyses[ext] = analyses.get(ext, 0) + 1
+        cle = ext if ext in sait else chemin.name
+        analyses[cle] = analyses.get(cle, 0) + 1
         rel = chemin_relatif(chemin, cfg.racine)
         cfg.progres(f"défenses : {rel}")
         nouvelles, tus_ici = analyser_contenu(contenu, rel, ext, macros)

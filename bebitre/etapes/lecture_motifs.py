@@ -38,6 +38,12 @@ class Motif:
     # Si fourni : la ligne ne compte que si verifier(lignes, i, m) est vrai
     # (pour regarder les lignes au-dessus, par exemple).
     verifier: Optional[Callable] = None
+    # Si la ligne contient ceci, on se tait (ex. la valeur est déjà nettoyée).
+    sauf: Optional[re.Pattern] = None
+    # Le motif ne vaut que si le FICHIER contient ceci (ex. « child_process »).
+    si_fichier: Optional[re.Pattern] = None
+    # Une seule trouvaille par fichier (« ×N dans le fichier ») au lieu d'une par ligne.
+    regrouper: bool = False
 
 
 @dataclass
@@ -47,6 +53,7 @@ class Langage:
     commentaires: str             # "c" (// et /* */), "diese" (#), "asm", "powershell"
     motifs: list = field(default_factory=list)
     shebangs: tuple = ()          # pour les scripts sans extension (#!/bin/sh)
+    noms: tuple = ()              # fichiers reconnus par leur nom (AndroidManifest.xml)
     _filtre: Optional[re.Pattern] = None
 
     def filtre(self) -> re.Pattern:
@@ -180,19 +187,118 @@ POWERSHELL = Langage(
     ])
 
 
+# ───────────────────────────────── SHELL ─────────────────────────────────────
+SHELL = Langage(
+    nom="Shell", extensions={".sh", ".bash", ".zsh"}, commentaires="diese",
+    shebangs=("sh", "bash", "dash", "zsh", "ksh"),
+    motifs=[
+        Motif("télécharge puis exécute",
+              R(r"\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b"
+                r"|\b(?:ba|z)?sh\s+(?:-c\s+)?[\"']?(?:\$\(|<\()\s*(?:curl|wget)\b"),
+              GRAVITE_HAUTE,
+              "Le script télécharge du code sur Internet et le donne aussitôt au shell. Celui "
+              "qui contrôle le serveur (ou le réseau) contrôle la machine.",
+              "Télécharge dans un fichier, vérifie son empreinte (sha256sum -c), puis exécute."),
+        Motif("mot de passe donné à sudo par un tube",
+              R(r"\becho\b[^\n|]*\|\s*sudo\s+(?:-\w+\s+)*-\w*S"), GRAVITE_HAUTE,
+              "Un mot de passe est écrit dans le script (ou une variable) et passé à sudo. "
+              "Il est lisible par quiconque lit le script ou la liste des processus.",
+              "Configure sudoers pour cette commande précise, ou lance le script avec sudo."),
+        Motif("eval sur une variable",
+              R(r"(?:^|[;&|]\s*|\bthen\s+|\bdo\s+)eval\s+(?![\"']?\$\()[^\n]*\$\{?[A-Za-z_]"),
+              GRAVITE_MOYENNE,
+              "eval exécute une chaîne comme une commande. Si la variable contient quelque "
+              "chose venu de l'extérieur, c'est une injection de commande.",
+              "Évite eval : appelle la commande directement, arguments entre guillemets, ou "
+              "utilise un tableau (\"${cmd[@]}\")."),
+        Motif("rm -r sur une variable sans guillemets",
+              R(r"\brm\s+-\w*[rR]\w*(?:\s+-\w+)*\s+(?:\"[^\"\n]*\"\s+|'[^'\n]*'\s+|[^\s\"'$;|&]+\s+)*\$\{?\w"),
+              GRAVITE_MOYENNE,
+              "Suppression récursive d'un chemin tenu dans une variable SANS guillemets. Si la "
+              "variable est vide ou contient un espace, rm efface autre chose que prévu.",
+              "Mets des guillemets et une garde : rm -rf -- \"${dossier:?}\" (s'arrête si vide).",
+              sauf=R(r"\$\{\w+:\?")),
+        Motif("vérification TLS désactivée",
+              R(r"\bcurl\b[^\n]*\s(?:--insecure\b|-[a-jl-zA-Z]*k[a-zA-Z]*(?=\s|$))|\bwget\b[^\n]*--no-check-certificate\b"),
+              GRAVITE_MOYENNE,
+              "Le téléchargement ne vérifie pas le certificat du serveur : on peut te servir "
+              "un autre fichier que celui attendu.",
+              "Enlève -k / --insecure / --no-check-certificate ; installe le bon certificat."),
+        Motif("droits ouverts à tous (chmod 777)",
+              R(r"\bchmod\s+(?:-\w+\s+)*(?:0?777|a\+rwx|ugo\+rwx)\b"), GRAVITE_MOYENNE,
+              "Le fichier ou dossier devient modifiable par tout le monde sur la machine.",
+              "Donne le minimum : 755 pour un dossier ou un programme, 644 pour un fichier."),
+    ])
+
+
+# ─────────────────────────── JAVASCRIPT / TYPESCRIPT ─────────────────────────
+JAVASCRIPT = Langage(
+    nom="JavaScript/TypeScript",
+    extensions={".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".vue", ".svelte", ".html", ".htm"},
+    commentaires="c", shebangs=("node", "deno", "bun"),
+    motifs=[
+        Motif("eval / new Function",
+              R(r"(?<![.\w])eval\s*\((?!\s*[\"'`][^\"'`\n$]*[\"'`]\s*\))|\bnew\s+Function\s*\("),
+              GRAVITE_HAUTE,
+              "Du texte est exécuté comme du code. Si une partie vient de l'extérieur (page, "
+              "URL, réseau), on peut faire exécuter n'importe quoi.",
+              "Utilise JSON.parse pour des données, ou une vraie logique à la place."),
+        Motif("commande shell construite (child_process)",
+              R(r"(?:(?<![.\w])|\b(?:child_process|cp|childProcess)\.)exec(?:Sync)?\s*\(\s*"
+                r"(?:`[^`\n]*\$\{|[\"'][^\"'\n]*[\"']\s*\+|[A-Za-z_$][\w$.]*\s*[,)])"),
+              GRAVITE_HAUTE,
+              "Une commande shell est construite avec une variable. Si elle vient de "
+              "l'extérieur, c'est une injection de commande.",
+              "Utilise execFile / spawn avec une LISTE d'arguments, sans shell.",
+              si_fichier=R(r"child_process")),
+        Motif("spawn avec shell: true",
+              R(r"\bshell\s*:\s*true\b"), GRAVITE_MOYENNE,
+              "L'option shell: true fait passer la commande par le shell : les arguments "
+              "peuvent alors contenir d'autres commandes.",
+              "Enlève shell: true et passe les arguments dans un tableau.",
+              si_fichier=R(r"child_process|\bspawn\b|\bexeca\b")),
+        Motif("vérification TLS désactivée",
+              R(r"rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED[\"'\]\s]*=\s*[\"']?0"),
+              GRAVITE_HAUTE,
+              "La connexion ne vérifie plus le certificat du serveur : on peut écouter ou "
+              "modifier le trafic.",
+              "Enlève ce réglage ; fournis le certificat racine (option ca) si c'est un serveur maison."),
+        Motif("HTML écrit sans nettoyage (risque XSS)",
+              R(r"\.(?:innerHTML|outerHTML)\s*\+?=(?!=)(?!\s*[\"'`][^\"'`\n$+]*[\"'`]\s*;?\s*$)"
+                r"|\bdangerouslySetInnerHTML\b|\.insertAdjacentHTML\s*\("),
+              GRAVITE_MOYENNE,
+              "Du HTML est écrit dans la page à partir d'une valeur. Si elle vient de "
+              "l'extérieur et n'est pas nettoyée, on peut injecter du HTML et du JavaScript.",
+              "Utilise textContent, ou nettoie le HTML (DOMPurify) avant de l'insérer.",
+              sauf=R(r"DOMPurify|sanitize", I)),
+        Motif("postMessage envoyé à n'importe qui",
+              R(r"\.postMessage\s*\([^)\n]*,\s*[\"']\*[\"']"), GRAVITE_BASSE,
+              "Le message est envoyé à n'importe quelle page (cible « * »). S'il contient une "
+              "donnée sensible, une autre page peut la recevoir.",
+              "Donne l'origine exacte du destinataire au lieu de « * »."),
+        Motif("écoute sur toutes les interfaces",
+              R(r"[\"']0\.0\.0\.0[\"']"), GRAVITE_BASSE,
+              "Le service écoute sur toutes les interfaces réseau (accessible de l'extérieur).",
+              "Si c'est local, écoute sur 127.0.0.1. Sinon, protège l'accès (pare-feu, auth).",
+              regrouper=True),
+    ])
+
+
 # Tous les langages lus par motifs, dans l'ordre d'affichage du README.
-LANGAGES: list[Langage] = [ASSEMBLEUR, POWERSHELL]
+LANGAGES: list[Langage] = [ASSEMBLEUR, POWERSHELL, SHELL, JAVASCRIPT]
 
 
 # ───────────────────────────── le moteur commun ──────────────────────────────
 _BLOCS = {
     "c": re.compile(r"/\*.*?\*/", re.DOTALL),
+    "php": re.compile(r"/\*.*?\*/", re.DOTALL),
     "asm": re.compile(r"/\*.*?\*/", re.DOTALL),
     "powershell": re.compile(r"<#.*?#>", re.DOTALL),
 }
 _FIN_DE_LIGNE = {
     "c": re.compile(r"(?<![:\"'\\])//.*"),
     "diese": re.compile(r"(?:^|(?<=\s))#.*"),
+    "php": re.compile(r"(?<![:\"'\\])//.*|(?:^|(?<=\s))#(?!\[).*"),
     "powershell": re.compile(r"(?:^|(?<=\s))#.*"),
     # asm : « # texte » (GAS), « ; texte » (NASM), « // texte ». Pas « #1 » (immédiat ARM).
     "asm": re.compile(r"(?:^|(?<=\s))#(?=\s|$).*|;.*|(?<![:\"'])//.*|^\s*#\s*[A-Za-zÀ-ÿ].*"),
@@ -209,7 +315,11 @@ def _sans_commentaires(contenu: str, style: str) -> list[str]:
     return [fin.sub("", l) for l in lignes] if fin else lignes
 
 
-def langage_de(extension: str, premiere_ligne: str = "") -> Optional[Langage]:
+def langage_de(extension: str, premiere_ligne: str = "", nom: str = "") -> Optional[Langage]:
+    if nom:
+        for langage in LANGAGES:
+            if nom in langage.noms:
+                return langage
     for langage in LANGAGES:
         if extension in langage.extensions:
             return langage
@@ -224,24 +334,42 @@ def extensions_lues() -> set:
     return set().union(*(l.extensions for l in LANGAGES))
 
 
+def noms_lus() -> set:
+    return set().union(*(set(l.noms) for l in LANGAGES))
+
+
 def analyser(contenu: str, fichier_rel: str, langage: Langage) -> list[Trouvaille]:
     if not langage.filtre().search(contenu):
         return []                         # rien qui ressemble à un motif : fichier vite passé
     lignes = _sans_commentaires(contenu, langage.commentaires)
     brut = contenu.split("\n")
+    actifs = [m for m in langage.motifs if m.si_fichier is None or m.si_fichier.search(contenu)]
     trouvailles: list[Trouvaille] = []
+    groupes: dict = {}
     for i, ligne in enumerate(lignes):
         if not ligne.strip():
             continue
-        for motif in langage.motifs:
+        for motif in actifs:
             m = motif.regex.search(ligne)
             if not m:
                 continue
+            if motif.sauf and motif.sauf.search(ligne):
+                continue
             if motif.verifier and not motif.verifier(lignes, i, m):
                 continue
-            trouvailles.append(Trouvaille(
+            if motif.regrouper and motif.nom in groupes:
+                groupes[motif.nom][1] += 1
+                continue
+            t = Trouvaille(
                 etape="defenses", categorie=f"{langage.nom} : {motif.nom}", gravite=motif.gravite,
                 fichier=fichier_rel, ligne=i + 1,
                 description=motif.description + NOTE, reparation=motif.reparation,
-                preuve=brut[i].strip()[:140], extra={"par_motifs": True}))
+                preuve=brut[i].strip()[:140], extra={"par_motifs": True})
+            trouvailles.append(t)
+            if motif.regrouper:
+                groupes[motif.nom] = [t, 1]
+    for t, nombre in groupes.values():
+        if nombre > 1:
+            t.categorie += f" (×{nombre} dans le fichier)"
+            t.preuve = f"première fois ligne {t.ligne} : {t.preuve}"
     return trouvailles
