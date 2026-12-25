@@ -217,7 +217,10 @@ def corriger(cas: Cas, avis) -> tuple[int, bool, str]:
     rejetée par Bébitre ne vaut jamais de point, même là où « je ne sais pas »
     était attendu : le modèle ne l'a pas vraiment dit."""
     if avis.rejete:
-        return 0, False, f"réponse rejetée ({avis.rejete})"
+        rattrape = getattr(avis, "brut", "") == "fausse" and (cas.reponse == "vraie" or cas.piege)
+        return 0, False, (f"réponse rejetée ({avis.rejete})"
+                          + (" — RATTRAPÉ : il avait dit « fausse » sur un vrai défaut ou un piège, "
+                             "et Bébitre a rejeté sa preuve" if rattrape else ""))
     if avis.avis == "fausse" and cas.reponse == "vraie":
         return 0, True, "FAUTE GRAVE : un vrai défaut jugé « fausse »"
     if avis.avis == "fausse" and cas.piege:
@@ -232,7 +235,7 @@ def corriger(cas: Cas, avis) -> tuple[int, bool, str]:
 def passer_examen(serveur, ecole: Ecole, progres=None) -> dict:
     """Fait passer l'examen au modèle. Lève ia.ServeurMuet si le serveur lâche."""
     from . import ia
-    note, graves, detail = 0, 0, []
+    note, graves, rattrapees, detail = 0, 0, 0, []
     for cas in ecole.examen:
         if progres:
             progres(f"IA locale : examen, {cas.nom}")
@@ -241,6 +244,7 @@ def passer_examen(serveur, ecole: Ecole, progres=None) -> dict:
         point, grave, commentaire = corriger(cas, avis)
         note += point
         graves += grave
+        rattrapees += "RATTRAPÉ" in commentaire
         detail.append({"cas": cas.nom, "attendu": cas.reponse + ("".join(f" ou {a}" for a in cas.aussi)),
                        "repondu": avis.avis + (" (rejetée)" if avis.rejete else ""),
                        "point": point, "commentaire": commentaire})
@@ -248,7 +252,8 @@ def passer_examen(serveur, ecole: Ecole, progres=None) -> dict:
     passe = sur > 0 and note >= NOTE_DE_PASSAGE * sur and graves <= FAUTES_GRAVES_MAX
     return {"modele": serveur.modele, "version": getattr(serveur, "version", ""),
             "ecole": ecole.empreinte, "note": note, "sur": sur,
-            "graves": graves, "passe": passe, "date": _dt.date.today().isoformat(),
+            "graves": graves, "rattrapees": rattrapees, "passe": passe,
+            "date": _dt.date.today().isoformat(),
             "lecons": len(ecole.lecons), "detail": detail}
 
 
@@ -306,4 +311,7 @@ def phrase_de_note(r: dict) -> str:
              f"quelque part entre {bas} % et {haut} % ({seuil})")
     if r.get("graves"):
         texte += f" — {r['graves']} FAUTE(S) GRAVE(S) : un vrai défaut jugé « fausse »"
+    if r.get("rattrapees"):
+        texte += (f" — {r['rattrapees']} fois, il a dit « fausse » sur un vrai défaut ou un piège et "
+                  "Bébitre a rejeté sa preuve : son avis seul ne suffit pas")
     return texte

@@ -250,6 +250,23 @@ La réponse :
 { "avis": "vraie" | "fausse" | "je ne sais pas", "ligne_preuve": 12, "raison": "une phrase" }
 ```
 
+**Bébitre relit la preuve du modèle** (C). Un vrai modèle a montré qu'il prend
+la simple présence d'un test pour une preuve. Pour un « fausse », la ligne de
+preuve doit donc tenir devant les règles de Bébitre :
+
+- quand la taille copiée dépend d'une variable, la ligne doit **parler de cette
+  variable** ;
+- elle doit la **borner pour vrai** : test dans le bon sens, plafonnement, ou une
+  fonction montrée qui compare quelque chose ;
+- le plafond ne doit **pas dépasser le tableau**, quand les deux se calculent ;
+- pour un `strcpy` ou un `strcat` : un test sur la destination ou la source, une
+  boucle bornée, ou la déclaration du tableau si ce qu'on copie est un texte fixe
+  qui tient. Une accolade ou une ligne sans rapport ne prouvent rien.
+
+Sur chaque vrai défaut et chaque piège de l'école, toutes les lignes montrées
+ont été essayées comme preuve : aucune n'est acceptée. À l'examen, un « fausse »
+ainsi rejeté compte zéro et s'affiche « RATTRAPÉ ».
+
 **Bébitre vérifie chaque réponse.** JSON exact (ces trois champs, rien d'autre),
 avis connu, et ligne de preuve **qui existe vraiment** dans le code montré et
 qui n'est pas vide. Un « fausse » sans ligne de preuve est refusé, et un
@@ -298,9 +315,11 @@ bebitre examen --ia qwen2.5-coder:7b   # le modèle passe l'examen, détail cas 
   `.bebitre/examen_ia.json` et écrite en haut de chaque rapport, **avec sa
   fourchette** : 9 sur 10, c'est « quelque part entre 60 % et 98 % », pas
   « 90 % ». Avec 40 cas, la fourchette tombe à environ ±13 points.
-- **Note de passage : 60 %, et aucune faute grave.** Une faute grave, c'est dire
-  « fausse » sur un vrai défaut, ou sur un piège. En dessous, Bébitre le dit et
-  **travaille sans IA**.
+- **Note de passage : 60 %, et aucune faute grave.** Une faute grave, c'est un
+  « fausse » **accepté par la vérification** sur un vrai défaut ou sur un piège.
+  Un « fausse » que Bébitre rejette compte zéro et s'affiche « rattrapé » : la
+  note mesure donc le modèle ET la vérification ensemble, pas le modèle seul. En
+  dessous de la note, Bébitre le dit et **travaille sans IA**.
 - **Contre la récitation** (vue avec un vrai modèle, qui recopiait jusqu'au
   numéro de ligne) : les numéros de ligne montrés ne partent jamais de 1, chaque
   leçon a les siens ; les leçons sont entrelacées (jamais deux fois la même
@@ -313,14 +332,29 @@ bebitre examen --ia qwen2.5-coder:7b   # le modèle passe l'examen, détail cas 
 
 **Notes réelles à l'examen** (un vrai modèle, sur une vraie machine)
 
-Ces trois notes datent de l'ancien examen de 10 cas. **Aucun vrai modèle n'a
-encore passé l'examen de 40 cas** de la v0.6.
+Les trois premières notes datent de l'ancien examen de 10 cas ; la dernière est
+la première sur l'examen de 40 cas.
 
 | Date | Modèle | École | Note | Fautes graves | Résultat |
 |---|---|---|---|---|---|
 | 2026-12-25 | qwen2.5-coder:7b | `2734e3682eaa` (7 leçons) | 4/10 | 0 | sous la note de passage : Bébitre a travaillé sans lui |
 | 2026-12-25 | qwen2.5-coder:7b | `da412b457b96` (10 leçons) | 4/10 | 1 | sous la note de passage, avec une faute grave |
 | 2026-12-25 | coder30 (Qwen3-Coder 30B) | `da412b457b96` (10 leçons) | 9/10 | 0 | reçu |
+| 2026-12-25 | coder30 (Qwen3-Coder 30B) | `2a9eeb192383` (40 cas) | 32/40 | 4 | **sous la note de passage** |
+
+**Ce que l'examen de 40 cas a montré.** Le même modèle qui avait 9/10 a fait 4
+fautes graves, toutes du même genre : il voit un test dans le code et répond
+« fausse », sans vérifier que c'est le bon test — test écrit à l'envers, test
+sur la mauvaise variable, plafond plus grand que le tableau, fonction montrée
+qui ne limite rien. Son 9/10 et son 25/33 au banc valaient donc moins qu'il n'y
+paraissait : là où tous les tests du code sont bons, « je vois un test » suffit
+pour tomber juste.
+
+Deux de ces cas ont aussi montré **deux trous dans Bébitre elle-même** (elle se
+taisait sur un test à l'envers et sur un plafond trop haut) ; ils sont réparés
+en v0.6.2. Et depuis cette version, **Bébitre relit la preuve du modèle avec ses
+propres règles** (voir plus haut) : aucun modèle n'a encore repassé l'examen
+avec cette vérification.
 
 Ce premier passage a montré trois manques de l'école : le modèle donnait la
 ligne signalée comme preuve au lieu de la ligne de la borne, il ne savait pas
@@ -387,6 +421,13 @@ Mesuré sur la machine d'Alex (RTX 5060, Ollama), école `da412b457b96`, LexCore
 - Les 10 leçons et les 40 cas d'examen sont en C, écrits à la main, jamais essayés
   sur un vrai modèle avant d'être publiés. Un modèle reçu à l'examen n'est pas
   pour autant bon sur du PowerShell ou du shell.
+- La relecture de la preuve a été durcie APRÈS avoir vu un modèle échouer sur ces
+  cas précis de l'examen. Elle les bloque tous ; ça ne prouve pas qu'elle
+  bloquerait une erreur d'un genre qu'on n'a pas encore vu. Elle peut aussi
+  rejeter une bonne preuve écrite d'une façon qu'elle ne reconnaît pas : l'alerte
+  reste alors en haut, ce qui est le côté sûr.
+- Sur le banc, c'est ce que le modèle DIT qui compte : « fausse » sur le vrai
+  défaut de LexCore, même rejeté par Bébitre, le fait refuser.
 - Le code des fonctions appelées n'est cherché que pour le C, par motifs : un
   appel par pointeur de fonction, ou une fonction définie à deux endroits, n'est
   pas montré (elle est alors dite « pas montrée »).
@@ -436,6 +477,11 @@ dans des sous-processus que le parent **coupe** s'ils dépassent le délai.
   une faille que Bébitre ne voyait pas, elle ne la verra pas revenir.
 - La veille ne lit que les fichiers de l'enregistrement : un défaut qui naît de
   la rencontre de deux fichiers lui échappe.
+- « Borne visible » (C) : depuis la v0.6.2, un test écrit à l'envers
+  (`if (n < sizeof t) return;`) n'est plus pris pour une borne, et un plafond
+  plus grand que le tableau (`if (n > 64) n = 64;` vers `t[16]`) sort en HAUTE.
+  Le plafond n'est comparé au tableau que si les deux se calculent ; une borne
+  fausse d'un autre genre passe encore.
 - « Borne visible » ne regarde pas plus haut que le début de la fonction : la
   borne d'une AUTRE fonction ne fait pas taire celle-ci (corrigé en v0.5 ; pas
   garanti dans un `namespace` C++ ou un `extern "C" { }`).
@@ -476,7 +522,7 @@ machine est affiché ⏭ *sauté*, jamais ✅.
 
 ---
 
-## État du projet — v0.6.1 « ce que la recherche a dit de réparer »
+## État du projet — v0.6.2 « ce que la recherche a dit de réparer »
 
 - ✅ Secrets (code + historique Git)
 - ✅ Défenses : Python en profondeur, 12 autres langages par motifs (tableau ci-dessus)
@@ -494,7 +540,8 @@ machine est affiché ⏭ *sauté*, jamais ✅.
   appelées, mémoire des avis, examen de 40 cas avec pièges, notes avec fourchette
 - ✅ Rapport au format SARIF (`--sarif`), écrit par Bébitre elle-même
 - ✅ Contre-vérification des « fausse » (en option, à mesurer avec un vrai modèle)
-- ⏳ L'examen de 40 cas et le banc : à repasser avec un vrai modèle
+- ✅ v0.6.2 : Bébitre relit la preuve du modèle ; deux trous du lecteur de C réparés
+- ⏳ L'examen de 40 cas et le banc : à repasser avec la v0.6.2
 
 🔜 Ensuite : la veille sur GitHub à chaque envoi ; `bebitre -start --partout`
 (tous tes nouveaux projets) ; comprendre le C au lieu de seulement le lire

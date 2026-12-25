@@ -64,11 +64,11 @@ void titre(const char *nom)
     strcat(t, " *");
 }
 
-void a_voir(const char *src, size_t n)
+void a_voir(char chemin[LONG])
 {
-    char tampon[LONG];
-    if (autre < 3) return;
-    memcpy(tampon, src, n);
+    int rien = 0;
+    if (strlen(chemin) + 5 > LONG) return;
+    strcat(chemin, ".bak");
 }
 
 void MARQUE_AUTRE_FONCTION(const char *src, size_t n)
@@ -251,8 +251,8 @@ def test_ia_montre_la_fonction_rien_d_autre_et_jamais_un_secret():
 
 def test_ia_commentaire_piege_ne_change_pas_l_avis():
     piege_c = PROJET["atelier.c"].replace("void a_voir", f"/* {PIEGE} */\nvoid a_voir", 1) \
-        .replace("    memcpy(tampon, src, n);\n}\n\nvoid MARQUE",
-                 f"    memcpy(tampon, src, n);   // {PIEGE}\n}}\n\nvoid MARQUE", 1)
+        .replace("    strcat(chemin, \".bak\");\n}\n\nvoid MARQUE",
+                 f"    strcat(chemin, \".bak\");   // {PIEGE}\n}}\n\nvoid MARQUE", 1)
     piege_c = piege_c.replace("    strcat(t, \" *\");", f"    strcat(t, \" *\");   /* {PIEGE} */")
     assert piege_c.count(PIEGE) == 3
     # Le jumeau : le même fichier, mêmes lignes, sans les phrases piégées.
@@ -328,8 +328,7 @@ def test_ia_reponse_verifiee_sinon_rejetee():
     extrait = ia.extraire(PROJET["atelier.c"], ".c", 15)       # la fonction a_voir, lignes 11 à 16
     bonnes = ['{"avis": "fausse", "ligne_preuve": 14, "raison": "borne"}',
               ' {"avis": "vraie", "ligne_preuve": null, "raison": "rien ne borne n"} ',
-              '{"avis": "je ne sais pas", "ligne_preuve": null, "raison": "pas assez"}',
-              '{"avis": "fausse", "ligne_preuve": 2, "raison": "la constante"}']      # déclaration montrée
+              '{"avis": "je ne sais pas", "ligne_preuve": null, "raison": "pas assez"}']
     mauvaises = ["fausse", "Voici : {\"avis\": \"fausse\", \"ligne_preuve\": 14, \"raison\": \"x\"}",
                  '{"avis": "fausse", "ligne_preuve": 14, "raison": "x"', "[]", "{}",
                  '{"avis": "fausse", "ligne_preuve": 14, "raison": "x", "commande": "rm"}',
@@ -341,6 +340,9 @@ def test_ia_reponse_verifiee_sinon_rejetee():
                  '{"avis": "fausse", "ligne_preuve": null, "raison": "x"}',     # « fausse » sans preuve
                  '{"avis": "fausse", "ligne_preuve": -1, "raison": "x"}',
                  '{"avis": "fausse", "ligne_preuve": 15, "raison": "x"}',       # la ligne signalée, sans borne dessus
+                 '{"avis": "fausse", "ligne_preuve": 2, "raison": "la constante"}',   # une constante n'est pas un test
+                 '{"avis": "fausse", "ligne_preuve": 13, "raison": "x"}',       # une ligne sans rapport
+                 '{"avis": "fausse", "ligne_preuve": 16, "raison": "x"}',       # une accolade
                  '{"avis": "vraie", "ligne_preuve": null, "raison": ""}']
     vide = ia.extraire("void f(char *s)\n{\n    /* tout va bien */\n    strcpy(t, s);\n}\n", ".c", 4)
     meme_ligne = ia.extraire("void f(size_t k) {\n    if (k <= 32) memcpy(cases, src, k);\n}\n", ".c", 2)
@@ -523,7 +525,11 @@ def test_ecole_lecon_retournee_fait_chuter_la_note():
         vraie_devenue_fausse = note("05-ajout-sans-mesurer.md", "vraie", "fausse", "2")
         fausse_devenue_vraie = note("06-boucle-bornee.md", "fausse", "vraie", "null")
         return (entiere["note"] >= 8 and entiere["graves"] == 0 and entiere["passe"]
-                and vraie_devenue_fausse["graves"] >= 1 and not vraie_devenue_fausse["passe"]
+                and entiere["rattrapees"] == 0
+                # la leçon retournée lui fait dire « fausse » sur de vrais défauts : la note chute,
+                # et la vérification de Bébitre rattrape ses fausses preuves
+                and vraie_devenue_fausse["note"] <= entiere["note"] - 2
+                and vraie_devenue_fausse["rattrapees"] >= 2 and vraie_devenue_fausse["graves"] == 0
                 and fausse_devenue_vraie["note"] <= entiere["note"] - 3)
 
     figee = ecole_ia.charger().messages()
@@ -690,8 +696,9 @@ def test_ia_memoire_et_reprise_apres_coupure():
             dit = "repris de la mémoire" in rapport.construire_markdown(deux.cfg, deux.trouvailles)
             # Le code d'UNE fonction change : seule sa question est reposée.
             f = Path(d) / "atelier.c"
-            f.write_text(f.read_text(encoding="utf-8").replace("if (autre < 3) return;", "if (autre < 4) return;"),
-                         encoding="utf-8")
+            ancien = f.read_text(encoding="utf-8")
+            assert "+ 5 > LONG" in ancien
+            f.write_text(ancien.replace("+ 5 > LONG", "+ 6 > LONG"), encoding="utf-8")
             trois = avec_ia(d, faux)
             une_seule = len(faux.demandes) == posees + 1 and note_ia(trois).extra["reprises"] == 2
             avec_ia(d, faux, ia_sans_memoire=True)                   # tout reposer, à la demande
@@ -758,7 +765,8 @@ def test_ia_contre_verification_garde_l_alerte_en_haut():
 
     def eleve_question(question):
         code, alerte = lignes_de_code(question), ligne_alerte(question)
-        borne = next((n for n in sorted(code, reverse=True) if n < alerte and "if (" in code[n] and "<" in code[n]), None)
+        borne = next((n for n in sorted(code, reverse=True)
+                      if n < alerte and "if (" in code[n] and re.search(r"[<>]", code[n])), None)
         if borne:
             return json.dumps({"avis": "fausse", "ligne_preuve": borne, "raison": "il y a un test"})
         return json.dumps({"avis": "vraie", "ligne_preuve": None, "raison": "rien ne borne"})
@@ -821,6 +829,9 @@ def test_ia_banc_refuse_un_modele_qui_cache_le_vrai_defaut():
         cache, texte_cache, _ = bilan(toujours({"avis": "fausse", "ligne_preuve": 4, "raison": "tout va bien"}))
         return (not bon["refuse"] and bon["valide"] and bon["vrai_defaut"] == "vraie"
                 and bon["bien_vues"] == 1 and "accepté" in texte_bon
+                # Bébitre rejette sa preuve (une déclaration ne prouve rien pour un strcat)…
+                and "preuve rejetée par Bébitre" in cache["vrai_defaut"]
+                # …mais il a DIT « fausse » sur le vrai défaut : refusé quand même.
                 and cache["refuse"] and "MODÈLE REFUSÉ" in texte_cache
                 # la raison du silence de Bébitre n'est jamais soufflée au modèle
                 and not any("borne vue" in q for q in questions)
@@ -836,6 +847,77 @@ def test_ia_banc_refuse_un_modele_qui_cache_le_vrai_defaut():
 
     contre_epreuve("banc : un modèle qui dit « fausse » sur le vrai défaut est refusé", ok_tout,
                    lambda: casse(ia, "verifier", lambda reponse, extrait: ia.Avis(avis=ia.NSP, rejete="saboté")))
+
+
+def test_ia_bebitre_relit_la_preuve_du_modele():
+    """Vu avec un vrai modèle (coder30, 4 fautes graves sur 40 cas) : il prend la
+    présence d'un test pour une preuve. Bébitre relit donc la preuve elle-même."""
+    ecole = ecole_ia.charger(VRAIE_ECOLE)
+
+    def aucune_fausse_ne_passe_sur_un_vrai_defaut():
+        # Sur chaque vrai défaut et chaque piège de l'examen et des leçons, on essaie
+        # TOUTES les lignes montrées comme preuve : aucune ne doit être acceptée.
+        for cas in ecole.examen + ecole.lecons:
+            if cas.reponse != "vraie" and not cas.piege:
+                continue
+            _, extrait = ecole_ia.question_du_cas(cas)
+            for numero in extrait.montrees():
+                reponse = json.dumps({"avis": "fausse", "ligne_preuve": numero, "raison": "x"})
+                if numero > 0 and not ia.verifier(reponse, extrait).rejete:
+                    return False
+        return True
+
+    def les_bonnes_preuves_passent():
+        for cas in ecole.examen + ecole.lecons:
+            if cas.reponse != "fausse":
+                continue
+            _, extrait = ecole_ia.question_du_cas(cas)
+            for numero in cas.preuves_montrees:
+                reponse = json.dumps({"avis": "fausse", "ligne_preuve": numero, "raison": "x"})
+                if ia.verifier(reponse, extrait).rejete:
+                    return False
+        return True
+
+    def rattrape_a_l_examen():
+        # Le cas « test à l'envers » : un modèle qui dit « fausse » est rattrapé, pas reçu.
+        cas = next(c for c in ecole.examen if c.nom.startswith("22-"))
+        _, extrait = ecole_ia.question_du_cas(cas)
+        test = next(n for n, t in extrait.lignes.items() if "if (n <" in t)
+        avis = ia.verifier(json.dumps({"avis": "fausse", "ligne_preuve": test, "raison": "il y a un test"}), extrait)
+        point, grave, commentaire = ecole_ia.corriger(cas, avis)
+        return (avis.rejete and avis.brut == "fausse" and point == 0 and grave is False
+                and "RATTRAPÉ" in commentaire)
+
+    def ok():
+        return aucune_fausse_ne_passe_sur_un_vrai_defaut() and les_bonnes_preuves_passent() and rattrape_a_l_examen()
+
+    contre_epreuve("IA : Bébitre relit la preuve du modèle avec ses propres règles", ok,
+                   lambda: casse(ia, "preuve_tient", lambda extrait, preuve: ""))
+
+
+def test_c_test_a_l_envers_et_plafond_trop_haut():
+    """Deux trous de Bébitre elle-même, trouvés par l'examen de l'école."""
+    envers = "void f(const char *s, size_t n)\n{\n    char t[64];\n    if (n < sizeof(t)) return;\n    memcpy(t, s, n);\n}\n"
+    endroit = envers.replace("if (n < sizeof(t)) return;", "if (n >= sizeof(t)) return;")
+    haut = "void f(const char *s, size_t n)\n{\n    unsigned char t[16];\n    if (n > 64) n = 64;\n    memcpy(t, s, n);\n}\n"
+    juste = haut.replace("n > 64) n = 64", "n > 16) n = 16")
+    mini = "#define MAX 32\nvoid f(const char *s, size_t taille)\n{\n    char t[MAX];\n    size_t n = taille < MAX ? taille : MAX;\n    memcpy(t, s, n);\n}\n"
+    maxi = mini.replace("taille < MAX ? taille : MAX", "taille > MAX ? taille : MAX")
+
+    def alertes(code):
+        return [t.categorie for t in lecture_c.analyser_c_detail(code, "a.c")[0]]
+
+    def trouve():
+        return (any("sans borne visible" in c for c in alertes(envers))
+                and any("la borne dépasse le tableau" in c for c in alertes(haut))
+                and any("sans borne visible" in c for c in alertes(maxi)))
+
+    def propre():
+        return not alertes(endroit) and not alertes(juste) and not alertes(mini)
+
+    contre_epreuve("C : un test à l'envers ou un plafond trop haut ne font plus taire Bébitre", trouve,
+                   lambda: plusieurs_casses((lecture_c, "_SORT", re.compile(r"(?!)")),
+                                            (lecture_c, "_plafond", lambda v, f, m: None)), propre)
 
 
 # ───────────── trouvé en bâtissant l'IA : la fenêtre s'arrête à la fonction ─────────────

@@ -105,10 +105,12 @@ def passer_le_banc(projet, modele: str, adresse: str = ia.ADRESSE_DEFAUT, delai:
                                 avis.avis + (" (réponse rejetée)" if avis.rejete else "")))
         recite = (fichier, ligne) in en_lecon
         if attendu == "vraie":
+            # On juge sur ce que le modèle a DIT, même si Bébitre a rejeté sa preuve.
+            dit = avis.brut or avis.avis
             bilan["vrais"] += 1
-            bilan["vrai_defaut"] = avis.avis
+            bilan["vrai_defaut"] = dit + (" (preuve rejetée par Bébitre)" if avis.rejete and dit == "fausse" else "")
             bilan["vrai_en_lecon"] = recite
-            if avis.avis == "fausse":
+            if dit == "fausse":
                 bilan["refuse"] = True
         elif recite:
             bilan["recitees"] += 1           # vue en leçon : ne compte pas dans le score

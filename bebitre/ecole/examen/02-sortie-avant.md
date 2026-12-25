@@ -18,5 +18,5 @@ static void garder(const char *source, size_t n) {
 ```
 
 réponse : fausse
-ligne_preuve : 3, 4
+ligne_preuve : 3
 raison : La fonction sort avant memcpy si n ne tient pas dans tampon.

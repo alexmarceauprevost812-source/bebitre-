@@ -124,6 +124,8 @@ def section_ia(trouvailles: list[Trouvaille]) -> list[str]:
             sortie.append(f"- **Note à l'examen : {examen['note']}/{examen['sur']}** "
                           f"(vraie réussite quelque part entre {bas} % et {haut} %)"
                           + (f" — {examen['graves']} faute(s) grave(s)" if examen.get("graves") else "")
+                          + (f" — {examen['rattrapees']} « fausse » sur un vrai défaut, rattrapée(s) par la "
+                             "vérification de Bébitre" if examen.get("rattrapees") else "")
                           + f" (passé le {examen.get('date')}"
                           + (", à l'instant" if examen.get("repasse") else "")
                           + f" ; école `{ecole.get('empreinte')}`, {ecole.get('lecons', 0)} leçon(s)).")

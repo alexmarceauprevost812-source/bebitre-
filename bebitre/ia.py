@@ -374,10 +374,16 @@ LIBC = frozenset("""memcpy memmove memset memcmp memchr strlen strnlen strcpy st
     va_arg assert exit abort strcspn strspn strpbrk strtok strtok_r strerror memccpy stpcpy
     stpncpy strlcpy strlcat fseek ftell rewind fflush feof ferror getenv realpath S_ISDIR S_ISREG
     htons htonl ntohs ntohl""".split())
+ECRIVENT = frozenset("memcpy memmove strcpy strncpy strcat strncat sprintf vsprintf snprintf vsnprintf "
+                     "stpcpy stpncpy strlcpy strlcat memset gets fgets read fread sscanf scanf".split())
 APPELEES_MAX = 3           # fonctions appelées montrées au plus
 LIGNES_APPELEE_MAX = 30    # lignes montrées au plus pour chacune
 _APPEL_C = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
 _MACRO_FONCTION = re.compile(r"^\s*#\s*define\s+([A-Za-z_]\w*)\(")
+
+
+_TYPES_C = frozenset("size_t ssize_t unsigned signed int long short char uint8_t uint16_t uint32_t "
+                     "uint64_t int8_t int16_t int32_t int64_t const void".split())
 
 
 def appels_de(ligne: str) -> list[str]:
@@ -409,7 +415,9 @@ def en_cause(ligne_alerte: str) -> tuple[list[str], list[str]]:
     elle ; une taille passée par valeur, non."""
     texte = _CHAINES.sub('""', ligne_alerte)
     appels = list(_APPEL_C.finditer(texte))
-    dangereux = [m for m in appels if m.group(1) in LIBC] or appels
+    # d'abord la fonction qui ÉCRIT (c'est elle que l'alerte vise), pas un memcmp ou un strlen à côté
+    dangereux = ([m for m in appels if m.group(1) in ECRIVENT]
+                 or [m for m in appels if m.group(1) in LIBC] or appels)
     if not dangereux:
         return [], []
     arguments = _arguments_de(texte, dangereux[0].end() - 1)
@@ -478,6 +486,9 @@ class Extrait:
     appelees: dict = field(default_factory=dict)      # nom → (fichier, lignes) : corps montrés
     inconnues: list = field(default_factory=list)     # appelées, en cause, mais code introuvable
     langage_c: bool = False
+    tampons: list = field(default_factory=list)       # C : la destination / la source de l'alerte
+    tailles: list = field(default_factory=list)       # C : les variables de sa taille
+    macros: object = None                             # C : les #define, pour calculer les tailles
     alerte: int = 0                                   # le numéro de la ligne signalée
     genre: str = "voisinage"                          # "fonction" ou "voisinage"
     coupe: bool = False                               # fonction trop longue : montrée en partie
@@ -612,6 +623,10 @@ def extraire(contenu: str, ext: str, ligne: int, nom: str = "", macros=None,
         soi = next((n for n, lignes in ici.items() if lignes and code[choisis[0]].rstrip() == lignes[0]), "")
         vues: list[str] = []
         tampons, tailles = en_cause(code[idx])
+        from .etapes.lecture_c import Macros
+        extrait.tampons = tampons
+        extrait.tailles = [n for n in tailles if not n.isupper() and n not in _TYPES_C]
+        extrait.macros = (macros or Macros()).pour_fichier(contenu)
         for i in sorted((i for i in choisis if idx - 15 <= i <= idx), key=lambda i: idx - i):
             ligne_i = _CHAINES.sub('""', code[i])
             garde = bool(re.match(r"\s*(?:[A-Za-z_]\w*\s*\(|(?:\}\s*)?(?:else\s+)?(?:if|while)\b)", ligne_i))
@@ -691,11 +706,12 @@ class Avis:
     demande: bool = True       # faux : la question n'a pas pu être posée
     technique: dict = field(default_factory=dict)   # jetons, contexte, fin, secondes, mémoire
     contre_verifie: bool = False   # un « fausse » confirmé par la deuxième passe
+    brut: str = ""                 # ce que le modèle a dit, même si Bébitre l'a rejeté
 
     def to_dict(self) -> dict:
         return {"avis": self.avis, "ligne_preuve": self.ligne_preuve, "raison": self.raison,
                 "rejete": self.rejete, "demande": self.demande, "technique": self.technique,
-                "contre_verifie": self.contre_verifie}
+                "contre_verifie": self.contre_verifie, "brut": self.brut}
 
 
 _LIEN = re.compile(r"(?:https?|ftp|file)://\S+|www\.\S+", re.IGNORECASE)
@@ -713,12 +729,77 @@ def propre(texte: str, maxi: int = 160) -> str:
 _COMPARAISON = re.compile(r"(?<!-)[<>]")      # < > <= >= (mais pas la flèche « -> »)
 
 
+def preuve_tient(extrait: Extrait, preuve: int) -> str:
+    """Bébitre RELIT la preuve du modèle avec ses propres règles (C seulement).
+    Vu avec un vrai modèle : il prend la simple présence d'un test pour une
+    preuve. Retourne pourquoi la preuve ne tient pas, ou "" si rien à redire.
+
+    Quand la taille copiée dépend d'une variable, la ligne de preuve doit :
+      1. parler de cette variable ;
+      2. la borner pour vrai — bon sens du test, ou plafonnement, ou une fonction
+         montrée qui compare quelque chose ;
+      3. ne pas la plafonner plus haut que la taille du tableau, quand les deux
+         se calculent."""
+    if not extrait.langage_c:
+        return ""
+    from .etapes import lecture_c
+    montrees = extrait.montrees()
+    ligne = _CHAINES.sub('""', montrees[preuve])
+    if ligne.strip() in ("{", "}", "};"):
+        return "la ligne de preuve ne contient qu'une accolade"
+    if not extrait.tailles:
+        # strcpy / strcat : pas de taille écrite. Une preuve, c'est un test sur la
+        # destination ou la source, une boucle bornée, ou la déclaration du tableau
+        # quand ce qu'on y copie est un texte fixe qui tient.
+        if not extrait.tampons:
+            return ""
+        suite = "\n".join(_CHAINES.sub('""', extrait.lignes.get(preuve + k, "")) for k in (1, 2))
+        if _COMPARAISON.search(ligne):
+            if re.search(r"\b(?:for|while)\s*\(", ligne):
+                return ""                # une boucle bornée (Bébitre ne recompte pas les tours ici)
+            if any(lecture_c._borne_variable(v, ligne + "\n" + suite + "\n") for v in extrait.tampons
+                   if re.search(r"\b" + re.escape(v) + r"\b", ligne)):
+                return ""
+            return "le test de la ligne de preuve ne borne ni la destination ni la source (ou il est à l'envers)"
+        destination = extrait.tampons[0]
+        if re.search(r"\b" + re.escape(destination) + r"\s*\[", ligne):
+            copie = re.search(r'\bstrcpy\s*\(\s*' + re.escape(destination) + r'\s*,\s*("(?:\\.|[^"\\])*")\s*\)',
+                              extrait.lignes.get(extrait.alerte, ""))
+            place = lecture_c._taille_tableau(destination, ligne, extrait.macros or lecture_c.Macros())
+            if copie and place is not None and lecture_c._octets_litteral(copie.group(1)) + 1 <= place:
+                return ""
+            return ("la déclaration du tableau ne prouve rien ici : ce qui est copié n'est pas un "
+                    "texte fixe dont on peut vérifier qu'il tient")
+        return "la ligne de preuve ne montre ni test, ni boucle bornée, ni taille du tableau"
+    presentes = [v for v in extrait.tailles if re.search(r"\b" + re.escape(v) + r"\b", ligne)]
+    if not presentes:
+        return f"la ligne de preuve ne parle pas de la taille copiée ({', '.join(extrait.tailles[:3])})"
+    suite = "\n".join(_CHAINES.sub('""', extrait.lignes.get(preuve + k, "")) for k in (1, 2))
+    fenetre = ligne + "\n" + suite + "\n"
+    if not any(lecture_c._borne_variable(v, fenetre) for v in presentes):
+        corps = " ".join(l for a in appels_de(ligne) if a in extrait.appelees for l in extrait.appelees[a][1])
+        if not _COMPARAISON.search(_CHAINES.sub('""', corps)):
+            return (f"la ligne de preuve ne borne pas « {presentes[0]} » "
+                    "(test à l'envers, ou rien n'arrête ni ne plafonne)")
+    macros = extrait.macros or lecture_c.Macros()
+    if extrait.tampons and re.fullmatch(r"[A-Za-z_]\w*", extrait.tampons[0]):
+        tout = "\n".join(_CHAINES.sub('""', t) for _, t in sorted(montrees.items()))
+        place = lecture_c._taille_tableau(extrait.tampons[0], tout, macros)
+        for v in presentes:
+            plafond = lecture_c._plafond(v, fenetre, macros)
+            if place is not None and plafond is not None and plafond > place:
+                return f"le plafond ({plafond}) dépasse le tableau « {extrait.tampons[0]} » ({place} octets)"
+    return ""
+
+
 def verifier(reponse: str, extrait: Extrait) -> Avis:
     """Vérifie la réponse du modèle. Tout ce qui ne passe pas est REJETÉ et
     compte comme « je ne sais pas » : format exact, avis connu, et ligne de
     preuve qui existe vraiment dans le code montré."""
+    dit = ""          # ce que le modèle a répondu, une fois qu'on a pu le lire
+
     def rejet(pourquoi: str) -> Avis:
-        return Avis(avis=NSP, rejete=pourquoi)
+        return Avis(avis=NSP, rejete=pourquoi, brut=dit)
 
     texte = (reponse or "").strip()
     if not (texte.startswith("{") and texte.endswith("}")):
@@ -732,6 +813,7 @@ def verifier(reponse: str, extrait: Extrait) -> Avis:
     avis = data["avis"].strip().lower() if isinstance(data["avis"], str) else None
     if avis not in AVIS:
         return rejet("avis inconnu")
+    dit = avis
     preuve = data["ligne_preuve"]
     if isinstance(preuve, bool) or not (preuve is None or isinstance(preuve, int)):
         return rejet("ligne_preuve n'est ni un numéro ni null")
@@ -757,7 +839,10 @@ def verifier(reponse: str, extrait: Extrait) -> Avis:
         cachees = [a for a in appels_de(texte_preuve) if a not in LIBC and a not in extrait.appelees]
         if cachees and not _COMPARAISON.search(texte_preuve):
             return rejet(f"la preuve repose sur « {cachees[0]} », dont le code n'est pas montré")
-    return Avis(avis=avis, ligne_preuve=preuve, raison=propre(data["raison"]))
+        faiblesse = preuve_tient(extrait, preuve)
+        if faiblesse:
+            return rejet(faiblesse)
+    return Avis(avis=avis, ligne_preuve=preuve, raison=propre(data["raison"]), brut=avis)
 
 
 # ─────────────────────────────── le passage complet ───────────────────────────────
@@ -785,7 +870,7 @@ def avis_de(serveur: Serveur, texte: str, extrait: Extrait, delai: float | None 
     avis = verifier(reponse, extrait)
     doute = pas_fiable(serveur.dernier)
     if doute and not avis.rejete:
-        avis = Avis(avis=NSP, rejete=doute)
+        avis = Avis(avis=NSP, rejete=doute, brut=avis.brut)
     avis.technique = dict(serveur.dernier)
     return avis
 
@@ -884,7 +969,7 @@ def passer(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> Trouvaille | No
     cfg.debut_etape()     # l'examen ne mange pas le temps prévu pour relire les alertes
     if not getattr(cfg, "ia_sans_memoire", False):
         serveur.memoire = Memoire(cfg.dossier_rapports / "avis_ia.json")
-    base["examen"] = {k: examen[k] for k in ("note", "sur", "graves", "passe", "date")}
+    base["examen"] = {k: examen.get(k) for k in ("note", "sur", "graves", "passe", "date", "rattrapees")}
     base["examen"]["repasse"] = repasse
     if not examen["passe"]:
         return _note("recale", f"Modèle « {modele} » SOUS LA NOTE DE PASSAGE : "
