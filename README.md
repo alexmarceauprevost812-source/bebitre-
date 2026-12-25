@@ -303,10 +303,23 @@ Le modèle passe sur les 41 alertes de LexCore déjà jugées à l'œil par Clau
 
 | Modèle | Date | Verdict | Le vrai défaut | « fausse » (bien vu) | « je ne sais pas » | « vraie » (gardée à tort) | Rejetées |
 |---|---|---|---|---|---|---|---|
-| *aucun modèle mesuré pour l'instant* | | | | | | | |
+| coder30 (Qwen3-Coder 30B) | 2026-12-25 | accepté | « vraie » (vu en leçon : il le récite) | 25/33 | 8 | 0 | 3 |
 
-> Aucun score n'est écrit ici tant qu'un vrai modèle n'a pas passé le banc sur
-> une vraie machine. Pas de chiffre inventé.
+Mesuré sur la machine d'Alex (RTX 5060, Ollama), école `da412b457b96`, LexCore
+`eceff8a`, environ 36 minutes. Comment lire cette ligne :
+
+- Sur les 41 alertes, **8 servent aussi de leçon** (dont le vrai défaut) : le
+  modèle les a vues corrigées, elles sont **hors score**. Restent 33 alertes où
+  le code est correct.
+- **25 sur 33** jugées « fausse », comme Claude les avait jugées à l'œil.
+  8 « je ne sais pas », dont au plus 3 sont des réponses rejetées par Bébitre.
+- **0 gardée à tort** comme vraie, et le vrai défaut n'a pas disparu — mais
+  celui-là, il le récite. Ce qui montre qu'il reconnaît un vrai défaut jamais
+  vu, c'est l'examen (3 sur 3 pour ce modèle).
+- Le banc ne vérifie pas que les 25 lignes de preuve données sont les bonnes.
+
+> Seuls des scores mesurés avec un vrai modèle sur une vraie machine sont écrits
+> ici. Pas de chiffre inventé.
 
 ### Limites honnêtes du deuxième regard
 
@@ -422,7 +435,7 @@ machine est affiché ⏭ *sauté*, jamais ✅.
 - ✅ Contre-épreuves pour tout
 - ✅ Le deuxième regard : une IA locale (127.0.0.1) relit les alertes, réponse vérifiée
 - ✅ L'école : rôle, leçons, examen avec note de passage
-- ⏳ Score d'un vrai modèle sur le banc : à mesurer sur une vraie machine
+- ✅ Premier vrai score sur le banc : coder30, accepté, 25/33 (détail plus haut)
 
 🔜 Ensuite : la veille sur GitHub à chaque envoi ; `bebitre -start --partout`
 (tous tes nouveaux projets) ; comprendre le C au lieu de seulement le lire
