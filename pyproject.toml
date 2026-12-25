@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bebitre"
-version = "0.4.0"
+version = "0.5.0"
 description = "Bébitre — un arbitre dans ton code : audit de sécurité de tes propres projets (secrets, failles, attaques)."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -23,3 +23,7 @@ bebitre = "bebitre.__main__:main"
 
 [tool.setuptools.packages.find]
 include = ["bebitre*"]
+
+# L'école de Bébitre-IA (rôle, leçons, examen) : du texte, livré avec l'outil.
+[tool.setuptools.package-data]
+bebitre = ["ecole/*.md", "ecole/lecons/*.md", "ecole/examen/*.md"]
