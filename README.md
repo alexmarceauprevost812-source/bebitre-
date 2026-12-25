@@ -248,7 +248,7 @@ chaque alerte. **Ni plus ni moins.**
 | Fichier | Ce que c'est |
 |---|---|
 | `ecole/role.md` | le rôle, donné tel quel |
-| `ecole/lecons/` | 7 exemples corrigés, des **trois** réponses (6 tirés de LexCore, 1 fabriqué : LexCore n'a qu'un seul vrai défaut) |
+| `ecole/lecons/` | 10 exemples corrigés, des **trois** réponses (8 tirés de LexCore, 2 fabriqués : LexCore n'a qu'un seul vrai défaut) |
 | `ecole/examen/` | 10 **autres** cas, jamais les mêmes que les leçons |
 
 ```bash
@@ -264,6 +264,20 @@ bebitre examen --ia qwen2.5-coder:7b   # le modèle passe l'examen, détail cas 
   changement se voit dans Git, comme le code.
 - Un cas d'examen qui est aussi une leçon est retiré : le modèle réciterait.
 - L'école **guide**. Elle ne remplace pas la vérification de Bébitre.
+
+**Notes réelles à l'examen** (un vrai modèle, sur une vraie machine)
+
+| Date | Modèle | École | Note | Fautes graves | Résultat |
+|---|---|---|---|---|---|
+| 2026-12-25 | qwen2.5-coder:7b | `2734e3682eaa` (7 leçons) | 4/10 | 0 | sous la note de passage : Bébitre a travaillé sans lui |
+
+Ce premier passage a montré trois manques de l'école : le modèle donnait la
+ligne signalée comme preuve au lieu de la ligne de la borne, il ne savait pas
+dire « fausse » pour un texte fixe qui tient, et il ne disait jamais « je ne
+sais pas » quand la destination est un paramètre. Trois leçons et deux phrases
+du rôle ont été ajoutées pour ça. **Attention :** des leçons écrites après avoir
+vu les erreurs à l'examen rendent l'examen moins neutre. La mesure qui reste
+indépendante, c'est le banc de LexCore, sur les alertes qui ne sont pas des leçons.
 
 ### 📏 Le banc d'essai : les 41 alertes de LexCore
 
@@ -301,7 +315,7 @@ Le modèle passe sur les 41 alertes de LexCore déjà jugées à l'œil par Clau
   modèle (seuls les commentaires sont retirés). Le rôle lui dit de ne pas en
   tenir compte ; rien ne le garantit. Au pire, une alerte descend dans le
   rapport : elle n'est jamais effacée.
-- Les 10 cas d'examen sont en C. Un modèle reçu à l'examen n'est pas pour
+- Les 10 leçons et les 10 cas d'examen sont en C. Un modèle reçu à l'examen n'est pas pour
   autant bon sur du PowerShell ou du shell.
 - Ollama : le contexte demandé est de 8192 jetons. Avec llama.cpp, c'est le
   serveur qui décide : s'il est trop petit, l'école est coupée sans prévenir.

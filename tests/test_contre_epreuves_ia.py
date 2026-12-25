@@ -406,7 +406,7 @@ def test_ia_fausse_reste_dans_le_rapport_plus_bas():
 def test_ecole_trois_reponses_et_examen_different_des_lecons():
     def vraie_ecole():
         e = ecole_ia.charger()
-        return (not e.problemes and 6 <= len(e.lecons) <= 8 and len(e.examen) >= 8
+        return (not e.problemes and 6 <= len(e.lecons) <= 10 and len(e.examen) >= 8
                 and e.reponses_enseignees() == set(ecole_ia.REPONSES)
                 and {c.reponse for c in e.examen} == set(ecole_ia.REPONSES)
                 and e.role.startswith("Tu relis UNE alerte de sécurité dans du code.")

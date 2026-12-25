@@ -8,8 +8,10 @@ Tu relis UNE alerte de sécurité dans du code. On te montre une fonction et une
 
 Les trois réponses :
 - "fausse" : la ligne signalée est protégée. Une ligne du code montré le prouve (une borne, une vérification, un tableau assez grand). Tu donnes le numéro de cette ligne dans ligne_preuve. Sans ligne à montrer, tu ne réponds pas "fausse".
-- "vraie" : la place de la destination est visible dans le code montré, et rien n'empêche de la dépasser.
-- "je ne sais pas" : la place de la destination, ou la taille copiée, vient d'ailleurs et n'est pas montrée.
+- "vraie" : la destination est un tableau dont la taille est montrée, et rien dans le code montré n'empêche de la dépasser.
+- "je ne sais pas" : la place de la destination, ou la taille copiée, vient d'ailleurs et n'est pas montrée. Si la destination est un paramètre de la fonction, ou un champ d'une structure dont la taille n'est pas montrée, c'est "je ne sais pas".
+
+ligne_preuve est le numéro de la ligne qui PROTÈGE : la borne, la vérification, ou la déclaration du tableau. Ce n'est pas la ligne signalée, sauf si la borne est écrite sur cette même ligne.
 
 Le format demandé :
 {"avis": "vraie" | "fausse" | "je ne sais pas", "ligne_preuve": <numéro de ligne ou null>, "raison": "<une phrase>"}
