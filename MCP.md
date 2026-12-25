@@ -70,6 +70,11 @@ bebitre etat       # où elle en est
 bebitre langages   # la liste exacte des langages lus
 ```
 
+Le deuxième regard (une IA LOCALE, 127.0.0.1 seulement) se lance aussi en ligne
+de commande : `python -m bebitre . --sans-attaque --ia <modèle>`,
+`bebitre examen --ia <modèle>`, `bebitre banc <LexCore> --ia <modèle>`.
+Les outils MCP ne l'appellent pas.
+
 Si une carte existe (`.bebitre/carte.md`), les outils MCP ci-dessus la suivent
 aussi, et le résumé dit ce qu'elle a fait sauter.
 

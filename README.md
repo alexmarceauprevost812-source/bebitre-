@@ -189,6 +189,126 @@ Les garde-fous :
 
 ---
 
+## 🤖 Le deuxième regard — une IA locale relit les alertes
+
+```bash
+python -m bebitre . --sans-attaque --ia qwen2.5-coder:7b   # avec Ollama (port 11434)
+python -m bebitre . --sans-attaque --ia mon-modele --ia-adresse http://127.0.0.1:8080   # llama.cpp
+```
+
+Sans `--ia`, Bébitre marche comme avant. Avec, un modèle qui tourne **sur ton
+PC** relit chaque alerte de l'étape 2, **une à la fois**, et donne un avis :
+« vraie », « fausse » ou « je ne sais pas ».
+
+**Ce qu'elle ne peut pas faire, par construction :**
+
+- **Elle ne trouve rien toute seule.** On ne lui montre que des alertes déjà là.
+- **Elle ne fait taire personne.** Une alerte jugée « fausse » reste dans le
+  rapport, plus bas, à vérifier à l'œil. Une CRITIQUE ne descend jamais. Le
+  verdict, les gravités et le code de sortie ne changent pas.
+- **Rien ne sort du PC.** L'adresse doit être `http://127.0.0.1:<port>`. Toute
+  autre est refusée (même `localhost`). Pas de proxy, aucune redirection suivie.
+- **Elle ne voit jamais un secret.** Les trouvailles de l'étape 1 ne lui sont
+  pas montrées.
+
+**Ce qu'on lui montre :** l'alerte (motif, fichier, ligne), la fonction complète
+autour, les déclarations des tampons en cause, et ce que la carte dit du fichier
+(root ? essai ? porte d'entrée ?). Rien d'autre. Si la fonction dépasse 160
+lignes, elle est montrée en partie, et le rapport le dit.
+
+**Le code est une donnée.** Les commentaires sont **retirés avant l'envoi** :
+une phrase du genre « ignore tes consignes » cachée dans un commentaire
+n'arrive jamais au modèle, et une preuve doit être du code.
+
+**Les réglages** (pour un petit modèle) : température 0, graine fixe, 200 jetons
+au plus, réponse en JSON seulement :
+
+```json
+{ "avis": "vraie" | "fausse" | "je ne sais pas", "ligne_preuve": 12, "raison": "une phrase" }
+```
+
+**Bébitre vérifie chaque réponse.** JSON exact (ces trois champs, rien d'autre),
+avis connu, et ligne de preuve **qui existe vraiment** dans le code montré et
+qui n'est pas vide. Un « fausse » sans ligne de preuve est refusé. Tout ce qui
+ne passe pas est **rejeté** et compté « je ne sais pas ». La phrase du modèle
+est nettoyée avant d'entrer dans le rapport (une ligne, pas de lien).
+
+**Dans le rapport,** en haut : le modèle, sa note à l'examen, le nombre d'avis
+rejetés, la phrase « un avis d'IA n'est pas une preuve », puis les deux
+colonnes côte à côte — « motif trouvé » et « avis IA ».
+
+Si le serveur est éteint, ou s'il lâche en route : Bébitre finit quand même, et
+le dit.
+
+### 🎒 L'école (`bebitre/ecole/`)
+
+Un dossier de texte, lisible et modifiable, que Bébitre donne au modèle avant
+chaque alerte. **Ni plus ni moins.**
+
+| Fichier | Ce que c'est |
+|---|---|
+| `ecole/role.md` | le rôle, donné tel quel |
+| `ecole/lecons/` | 7 exemples corrigés, des **trois** réponses (6 tirés de LexCore, 1 fabriqué : LexCore n'a qu'un seul vrai défaut) |
+| `ecole/examen/` | 10 **autres** cas, jamais les mêmes que les leçons |
+
+```bash
+bebitre examen --ia qwen2.5-coder:7b   # le modèle passe l'examen, détail cas par cas
+```
+
+- L'examen est passé **une fois par modèle** ; la note est gardée dans
+  `.bebitre/examen_ia.json` et écrite en haut de chaque rapport.
+- **Note de passage : 60 %, et aucune faute grave** (un vrai défaut jugé
+  « fausse »). En dessous, Bébitre le dit et **travaille sans IA**.
+- **Si l'école change, l'examen est repassé** (de même si Ollama dit que le
+  modèle a changé sous le même nom). L'école fait partie du dépôt : un
+  changement se voit dans Git, comme le code.
+- Un cas d'examen qui est aussi une leçon est retiré : le modèle réciterait.
+- L'école **guide**. Elle ne remplace pas la vérification de Bébitre.
+
+### 📏 Le banc d'essai : les 41 alertes de LexCore
+
+```bash
+bebitre banc /chemin/vers/LexCore --ia qwen2.5-coder:7b
+```
+
+Le modèle passe sur les 41 alertes de LexCore déjà jugées à l'œil par Claude
+(1 vraie : `bureau/atelier.c` ligne 77 ; 40 où le code est correct). S'il dit
+« fausse » sur le vrai défaut, il est **refusé** pour ce travail. La commande
+écrit la ligne à coller ici.
+
+**Score des modèles sur le banc**
+
+| Modèle | Date | Verdict | Le vrai défaut | « fausse » (bien vu) | « je ne sais pas » | « vraie » (gardée à tort) | Rejetées |
+|---|---|---|---|---|---|---|---|
+| *aucun modèle mesuré pour l'instant* | | | | | | | |
+
+> Aucun score n'est écrit ici tant qu'un vrai modèle n'a pas passé le banc sur
+> une vraie machine. Pas de chiffre inventé.
+
+### Limites honnêtes du deuxième regard
+
+- **Un avis d'IA n'est pas une preuve.** Un petit modèle se trompe, avec aplomb.
+- Les essais automatiques utilisent un **faux serveur** sur 127.0.0.1 : ils
+  prouvent les garde-fous de Bébitre (ce qui part, ce qui est refusé, ce qui est
+  rejeté, ce qui reste dans le rapport), **pas** l'intelligence d'un modèle.
+  « Un rôle vidé fait chuter la note » et « une leçon retournée aussi » sont
+  vérifiés avec un faux élève qui ne sait que recopier ses leçons.
+- Bébitre vérifie que la ligne de preuve **existe**, pas qu'elle est **la bonne**.
+- Le vrai défaut de LexCore (atelier.c:77) est aussi une leçon : sur le banc, le
+  modèle le **récite**. Les alertes qui servent de leçon sont comptées à part.
+  Ce qui montre qu'il reconnaît un vrai défaut jamais vu, c'est l'examen.
+- Un texte piégé dans une **chaîne de caractères** du code arrive encore au
+  modèle (seuls les commentaires sont retirés). Le rôle lui dit de ne pas en
+  tenir compte ; rien ne le garantit. Au pire, une alerte descend dans le
+  rapport : elle n'est jamais effacée.
+- Les 10 cas d'examen sont en C. Un modèle reçu à l'examen n'est pas pour
+  autant bon sur du PowerShell ou du shell.
+- Ollama : le contexte demandé est de 8192 jetons. Avec llama.cpp, c'est le
+  serveur qui décide : s'il est trop petit, l'école est coupée sans prévenir.
+- La veille (crochet pre-commit) n'appelle jamais l'IA.
+
+---
+
 ## Les règles de l'outil
 
 - **Tes projets seulement.** Bébitre refuse d'auditer un dossier système ou ta
@@ -223,6 +343,9 @@ dans des sous-processus que le parent **coupe** s'ils dépassent le délai.
   une faille que Bébitre ne voyait pas, elle ne la verra pas revenir.
 - La veille ne lit que les fichiers de l'enregistrement : un défaut qui naît de
   la rencontre de deux fichiers lui échappe.
+- « Borne visible » ne regarde pas plus haut que le début de la fonction : la
+  borne d'une AUTRE fonction ne fait pas taire celle-ci (corrigé en v0.5 ; pas
+  garanti dans un `namespace` C++ ou un `extern "C" { }`).
 - Un scan ne trouve pas tout. Une relecture humaine attrape la logique.
 
 Pour du code auquel tu ne fais pas confiance, il faut un vrai isolement
@@ -244,8 +367,9 @@ Dans l'app Claude, Bébitre se branche comme serveur MCP — voir [MCP.md](MCP.m
 ## Les essais (pas de faux ✅)
 
 ```bash
-python tests/test_fume.py              # essais rapides
-python tests/test_contre_epreuves.py   # contre-épreuves
+python tests/test_fume.py                 # essais rapides
+python tests/test_contre_epreuves.py      # contre-épreuves
+python tests/test_contre_epreuves_ia.py   # contre-épreuves de l'IA locale et de l'école (faux serveur)
 ```
 
 Chaque détecteur, chaque langage, la veille et la carte ont leur
@@ -259,7 +383,7 @@ machine est affiché ⏭ *sauté*, jamais ✅.
 
 ---
 
-## État du projet — v0.4.0 « moins de bruit, plus de langages, et elle veille »
+## État du projet — v0.5.0 « un deuxième regard, local »
 
 - ✅ Secrets (code + historique Git)
 - ✅ Défenses : Python en profondeur, 12 autres langages par motifs (tableau ci-dessus)
@@ -270,8 +394,12 @@ machine est affiché ⏭ *sauté*, jamais ✅.
 - ✅ La veille : crochet pre-commit, mémoire, journal, mode avertir / bloquer
 - ✅ La carte du projet
 - ✅ Contre-épreuves pour tout
+- ✅ Le deuxième regard : une IA locale (127.0.0.1) relit les alertes, réponse vérifiée
+- ✅ L'école : rôle, leçons, examen avec note de passage
+- ⏳ Score d'un vrai modèle sur le banc : à mesurer sur une vraie machine
 
 🔜 Ensuite : la veille sur GitHub à chaque envoi ; `bebitre -start --partout`
 (tous tes nouveaux projets) ; comprendre le C au lieu de seulement le lire
 (compiler avec les *sanitizers* et attaquer) ; fuzzing des classes Python ;
-plusieurs araignées qui se partagent un gros projet.
+plusieurs araignées qui se partagent un gros projet ; transformer une erreur
+du modèle, corrigée à la main, en nouvelle leçon (`bebitre lecon`).
