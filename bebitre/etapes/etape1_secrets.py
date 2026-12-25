@@ -189,6 +189,8 @@ def _scanner_texte(contenu: str, fichier_rel: str) -> list[Trouvaille]:
                 continue
             nom_champ = m.group(1)
             num = lignes.numero(m.start())
+            if num in lignes_touchees:
+                continue      # déjà signalé par son format (clé GitHub, Stripe…) : pas deux fois
             lignes_touchees.add(num)
             trouvailles.append(Trouvaille(
                 etape="secrets",
@@ -357,7 +359,10 @@ def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
     trouvailles: list[Trouvaille] = cfg.tampon()
 
     # a) Le code actuel
-    fichiers = obtenir(cfg).fichiers
+    carte = getattr(cfg, "_carte", None)
+    fichiers = list(obtenir(cfg).fichiers)
+    if carte:
+        fichiers.sort(key=lambda f: carte.rang(chemin_relatif(f, cfg.racine)))
     for i, chemin in enumerate(fichiers):
         if cfg.temps_ecoule():
             trouvailles.append(Trouvaille(
@@ -373,10 +378,18 @@ def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
         contenu = lire_texte(chemin)
         if contenu is None:
             continue
-        trouvailles.extend(_scanner_texte(contenu, rel))
+        nouvelles = _scanner_texte(contenu, rel)
+        if carte and carte.est_ailleurs(rel):
+            # Dossier « venu d'ailleurs » : on ne garde que le CRITIQUE. La carte ne
+            # peut jamais cacher un vrai secret.
+            nouvelles = [t for t in nouvelles if t.gravite == GRAVITE_CRITIQUE]
+        trouvailles.extend(nouvelles)
 
     # b) Les fichiers au nom sensible
-    trouvailles.extend(_scanner_noms_sensibles(cfg))
+    for t in _scanner_noms_sensibles(cfg):
+        if carte and t.fichier and carte.est_ailleurs(t.fichier) and t.gravite != GRAVITE_CRITIQUE:
+            continue
+        trouvailles.append(t)
 
     # c) L'historique Git (avec le temps qu'il reste)
     cfg.progres("secrets : historique Git…")

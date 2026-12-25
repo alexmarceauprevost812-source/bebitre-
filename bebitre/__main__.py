@@ -8,6 +8,14 @@ Exemples :
     python -m bebitre . --temps-max 120           (2 minutes maximum par étape)
     python -m bebitre . --essais 100              (fuzzing plus poussé)
 
+La veille (elle se lance toute seule à chaque enregistrement Git) :
+    bebitre -start [projet]      l'installer (mode « avertir » : elle dit, elle ne bloque pas)
+    bebitre -off [projet]        l'enlever, le projet redevient comme avant
+    bebitre mode bloquer         un secret CRITIQUE arrête l'enregistrement
+    bebitre etat                 où elle en est
+    bebitre carte                écrire un modèle de carte du projet, à remplir
+    bebitre langages             la liste exacte des langages lus
+
 Codes de sortie (pas de faux ✅) :
     0  audit complet
     2  mauvaise commande ou dossier refusé
@@ -66,6 +74,8 @@ def _parser() -> argparse.ArgumentParser:
                    help="Dossier où écrire les rapports (défaut : <projet>/.bebitre).")
     p.add_argument("--sans-attaque", action="store_true",
                    help="Raccourci : ne fait pas l'étape 3 (aucune exécution de code).")
+    p.add_argument("--sans-carte", action="store_true",
+                   help="Ne pas suivre la carte du projet (.bebitre/carte.md).")
     p.add_argument("--silencieux", action="store_true",
                    help="N'affiche pas le fichier en cours.")
     p.add_argument("--graine", type=int, default=1994,
@@ -120,12 +130,73 @@ def _sur_sigterm(signum, frame):
     raise KeyboardInterrupt()
 
 
+COMMANDES = {
+    "installer": "installer", "-start": "installer", "--start": "installer", "start": "installer",
+    "-stat": "installer", "-on": "installer",
+    "desinstaller": "desinstaller", "désinstaller": "desinstaller", "-off": "desinstaller",
+    "--off": "desinstaller", "off": "desinstaller",
+    "veille": "veille", "carte": "carte", "mode": "mode", "accepter": "accepter",
+    "etat": "etat", "état": "etat", "-etat": "etat", "statut": "etat", "langages": "langages",
+}
+
+
+def _commande(argv: list[str]) -> int:
+    """Les commandes de la veille et de la carte (tout ce qui n'est pas un audit)."""
+    from . import veille
+    nom, reste = COMMANDES[argv[0]], argv[1:]
+    p = argparse.ArgumentParser(prog=f"bebitre {argv[0]}")
+    if nom == "installer":
+        p.add_argument("projet", nargs="?", default=".")
+        p.add_argument("--mode", choices=("avertir", "bloquer"), default="avertir")
+        p.add_argument("--discret", action="store_true",
+                       help="N'écrit rien dans un fichier suivi par Git (.git/info/exclude au lieu de .gitignore).")
+        p.add_argument("--sans-base", action="store_true",
+                       help="Ne fait pas l'état des lieux du projet à l'installation.")
+        a = p.parse_args(reste)
+        return veille.installer(a.projet, a.mode, a.discret, a.sans_base)
+    if nom == "desinstaller":
+        p.add_argument("projet", nargs="?", default=".")
+        p.add_argument("--tout", action="store_true",
+                       help="Enlève aussi ce qui a été écrit à la main dans .bebitre/ (la carte).")
+        a = p.parse_args(reste)
+        return veille.desinstaller(a.projet, a.tout)
+    if nom == "mode":
+        p.add_argument("arguments", nargs="+", help="[projet] avertir|bloquer")
+        a = p.parse_args(reste)
+        projet = a.arguments[0] if len(a.arguments) > 1 else "."
+        return veille.changer_mode(projet, a.arguments[-1])
+    if nom == "accepter":
+        p.add_argument("arguments", nargs="+", help="[projet] empreinte")
+        p.add_argument("--raison", default="")
+        a = p.parse_args(reste)
+        projet = a.arguments[0] if len(a.arguments) > 1 else "."
+        return veille.accepter(projet, a.arguments[-1], a.raison)
+    if nom == "langages":
+        from .etapes.lecture_motifs import tableau_langages
+        print("\n  Ce que Bébitre sait lire (étape 2). Tout le reste n'est PAS analysé.\n")
+        for langage, fichiers, profondeur in tableau_langages():
+            print(f"    {langage:32} {profondeur:14} {fichiers}")
+        print("\n  « par motifs » = des indices à vérifier, pas des preuves.\n")
+        return 0
+    p.add_argument("projet", nargs="?", default=".")
+    a = p.parse_args(reste)
+    if nom == "veille":
+        return veille.veiller(a.projet)
+    if nom == "carte":
+        return veille.ecrire_carte(a.projet)
+    return veille.etat(a.projet)
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    argv = list(sys.argv[1:] if argv is None else argv)
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # Windows
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except (AttributeError, ValueError):
         pass
+    if argv and argv[0] in COMMANDES:
+        return _commande(argv)
+    args = _parser().parse_args(argv)
     print(BANNIERE)
 
     try:
@@ -150,6 +221,7 @@ def main(argv: list[str] | None = None) -> int:
         parallele=args.parallele,
         graine=args.graine,
         dossier_rapports=Path(args.rapports) if args.rapports else None,
+        sans_carte=args.sans_carte,
         sur_fichier=progression,
     )
 

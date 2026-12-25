@@ -63,12 +63,25 @@ def couper_tout() -> None:
 def _cibles(racine_bac: Path, cfg: ConfigBebitre) -> list[Path]:
     cfg_bac = ConfigBebitre(racine=racine_bac, etapes=(2,), exclure=cfg.exclure)
     plan = recon.analyser(cfg_bac)
-    return [
+    cibles = [
         c for c in plan.cibles_ordonnees()
         if not c.name.startswith("test_")
         and c.name not in {"setup.py", "conftest.py"}
         and not any(part in DOSSIERS_IGNORES for part in c.parts)
     ]
+    carte = getattr(cfg, "_carte", None)
+    if carte:
+        # La carte décide : rien d'attaqué dans « venus d'ailleurs », portes d'entrée d'abord.
+        gardees = []
+        for c in cibles:
+            rel = chemin_relatif(c, racine_bac)
+            ailleurs = carte.est_ailleurs(rel)
+            if ailleurs:
+                cfg._carte_sautes[ailleurs] = cfg._carte_sautes.get(ailleurs, 0) + 1
+            else:
+                gardees.append(c)
+        cibles = sorted(gardees, key=lambda c: carte.rang(chemin_relatif(c, racine_bac)))
+    return cibles
 
 
 def _run(cfg, fichier, bac, battement, f_res, mode, budget, travail=None) -> bool:

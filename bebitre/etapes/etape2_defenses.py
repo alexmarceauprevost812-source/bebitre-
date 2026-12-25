@@ -408,6 +408,9 @@ def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
     tus: list[dict] = []
     sait, noms = extensions_analysees(), lecture_motifs.noms_lus()
     fichiers = list(parcourir_fichiers(cfg))
+    carte = getattr(cfg, "_carte", None)
+    if carte:
+        fichiers.sort(key=lambda f: carte.rang(chemin_relatif(f, cfg.racine)))
     cfg.progres("défenses : lecture des #define…")
     macros = macros_du_projet(cfg, fichiers)
     for i, chemin in enumerate(fichiers):
@@ -420,6 +423,11 @@ def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
                             "précède est réel."),
                 reparation="Augmente --temps-max ou exclus des dossiers (--exclure)."))
             break
+        if carte:
+            ailleurs = carte.est_ailleurs(chemin_relatif(chemin, cfg.racine))
+            if ailleurs:
+                cfg._carte_sautes[ailleurs] = cfg._carte_sautes.get(ailleurs, 0) + 1
+                continue
         ext = extension_effective(chemin)
         if not (ext in sait or chemin.name in noms):
             if ext in EXT_CODE:

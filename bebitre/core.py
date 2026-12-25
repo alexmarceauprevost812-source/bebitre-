@@ -18,6 +18,7 @@ from typing import Callable
 from .config import ConfigBebitre, GRAVITE_INFO, GRAVITE_HAUTE
 from .trouvaille import Trouvaille, trier, compter_par_gravite
 from . import recon, balayage
+from . import carte as carte_projet
 from .etapes import etape1_secrets, etape2_defenses, etape3_attaques
 
 
@@ -80,6 +81,8 @@ def auditer(
     # Balayage robuste UNE fois (réutilisé par les étapes 1 et 2).
     # Un fichier illisible est sauté et compté, jamais fatal.
     cfg._balayage = None
+    cfg._carte = None if cfg.sans_carte else carte_projet.charger(cfg.racine)
+    cfg._carte_sautes = {}
     try:
         bal = balayage.obtenir(cfg)
     except KeyboardInterrupt:
@@ -152,6 +155,7 @@ def auditer(
                 resultat.trouvailles.extend(cfg._tampon)
             resultat.arrete = True
             resultat.trouvailles.append(_arret(f"pendant l'étape {numero} ({nom})"))
+            _suivre_la_carte(cfg, resultat)
             if apres_etape:
                 apres_etape(resultat)
             return resultat
@@ -168,7 +172,41 @@ def auditer(
         if apres_etape:
             apres_etape(resultat)
 
+    _suivre_la_carte(cfg, resultat)
     return resultat
+
+
+def _suivre_la_carte(cfg: ConfigBebitre, resultat: "ResultatAudit") -> None:
+    """Applique la carte du projet (gravité, failles réparées) et dit, pour le
+    haut du rapport, tout ce qu'elle a fait sauter. Sans carte : ne fait rien."""
+    carte = getattr(cfg, "_carte", None)
+    if carte is None:
+        return
+    try:
+        bilan = carte_projet.ajuster(carte, resultat.trouvailles)
+        fichiers = balayage.obtenir(cfg).fichiers
+        nb_changes, exemples = (carte_projet.fichiers_changes_depuis(cfg.racine, carte.date, fichiers)
+                                if carte.date else (0, []))
+        resultat.trouvailles.append(Trouvaille(
+            etape="carte", categorie="Carte du projet", gravite=GRAVITE_INFO,
+            description="Bébitre a suivi la carte du projet (.bebitre/carte.md).",
+            extra={
+                "date": carte.date.isoformat() if carte.date else None,
+                "sautes": dict(cfg._carte_sautes),
+                "ailleurs": list(carte.ailleurs), "essais": list(carte.essais),
+                "portes": list(carte.portes), "root": list(carte.root),
+                "abaissees": bilan["abaissees"], "muettes": bilan["muettes"],
+                "relevees": bilan["relevees"], "reparees": bilan["reparees"],
+                "revenues": bilan["revenues"],
+                "changes": nb_changes, "changes_exemples": exemples,
+                "notes": list(carte.notes), "refuses": list(carte.refuses),
+                "vide": carte.vide(),
+            }))
+    except Exception as e:   # une carte abîmée ne doit jamais faire tomber l'audit
+        resultat.trouvailles.append(Trouvaille(
+            etape="carte", categorie="Carte du projet illisible", gravite=GRAVITE_INFO,
+            description=f"La carte n'a pas pu être suivie ({e}). L'audit a continué sans elle.",
+            extra={"erreur": str(e)}))
 
 
 def _arret(quand: str) -> Trouvaille:

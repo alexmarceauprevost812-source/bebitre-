@@ -103,6 +103,9 @@ class ConfigBebitre:
     # dossier de ce nom ; un chemin ("externe/mingw") exclut ce dossier précis.
     exclure: tuple[str, ...] = ()
 
+    # Ne pas suivre la carte du projet (.bebitre/carte.md), même si elle existe.
+    sans_carte: bool = False
+
     # Fonction appelée avec le chemin du fichier en cours (progression).
     # Réglée au moment de l'exécution ; pas sérialisable.
     sur_fichier: object = None
@@ -129,6 +132,8 @@ class ConfigBebitre:
         )
         self._fin_etape = None
         self._tampon = None
+        self._carte = None
+        self._carte_sautes = {}
 
     # -- Exclusions et temps ------------------------------------------------
 

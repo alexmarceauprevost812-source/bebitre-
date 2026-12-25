@@ -36,7 +36,50 @@ EMOJI = {
 }
 
 # Étapes « de contexte » : montrées dans leur propre section, pas dans le détail.
-ETAPES_CONTEXTE = {"recon", "couverture"}
+ETAPES_CONTEXTE = {"recon", "couverture", "carte"}
+
+
+def section_carte(trouvailles: list[Trouvaille]) -> list[str]:
+    """Ce que la carte du projet a changé. Va EN HAUT du rapport : tout dossier
+    sauté à cause d'elle doit se voir tout de suite."""
+    c = next((t for t in trouvailles if t.etape == "carte"), None)
+    if c is None:
+        return []
+    e = c.extra
+    if "erreur" in e:
+        return ["## 🗺️ Carte du projet", "", f"⚠️ {c.description}", ""]
+    L = ["## 🗺️ Carte du projet", "",
+         f"Bébitre a suivi `.bebitre/carte.md` (datée du {e.get('date') or '?'})."
+         + (" Elle est encore vide : rien n'a changé." if e.get("vide") else ""), ""]
+    if e.get("changes"):
+        ex = ", ".join(e.get("changes_exemples", [])[:5])
+        L.append(f"- ⚠️ **Carte à rafraîchir** : {e['changes']} fichier(s) ont changé depuis sa date"
+                 + (f" (ex. {ex})" if ex else "") + ". Elle ne décrit peut-être plus le projet.")
+    if e.get("ailleurs"):
+        sautes = e.get("sautes", {})
+        detail = ", ".join(f"`{d}/` ({sautes.get(d, 0)} fichier(s))" for d in e["ailleurs"])
+        L.append(f"- **Dossiers NON fouillés à cause de la carte (« venus d'ailleurs ») : {detail}.** "
+                 "Les étapes 2 et 3 les ont sautés. Les secrets (CRITIQUE) y ont quand même été cherchés.")
+    if e.get("essais"):
+        L.append(f"- Code d'essai ({', '.join('`' + d + '/`' for d in e['essais'])}) : "
+                 f"{e.get('abaissees', 0)} indice(s) abaissé(s) d'un cran"
+                 + (f", dont {e['muettes']} descendus sous le seuil d'alerte (pas listés ici, "
+                    "gardés dans le JSON)" if e.get("muettes") else "") + ". Jamais un CRITIQUE.")
+    if e.get("portes") or e.get("root"):
+        zones = ", ".join("`" + d + "`" for d in e.get("portes", []) + e.get("root", []))
+        L.append(f"- Portes d'entrée et code à tous les droits ({zones}) : regardés en premier, "
+                 f"{e.get('relevees', 0)} indice(s) relevé(s) d'un cran.")
+    for fichier, texte, etat in e.get("reparees", []):
+        L.append(f"- Faille réparée `{fichier}`" + (f" ({texte})" if texte else "") + f" → {etat}")
+    if e.get("reparees"):
+        L.append("  (Revérifié avec les détecteurs de Bébitre : une faille qu'elle ne voyait pas, "
+                 "elle ne la verra pas revenir.)")
+    for refus in e.get("refuses", []):
+        L.append(f"- Ligne de la carte NON suivie (chemin hors du projet) : `{refus}`")
+    for note in e.get("notes", []):
+        L.append(f"- Note : {note}")
+    L.append("")
+    return L
 
 
 def bilan(trouvailles: list[Trouvaille]) -> dict:
@@ -88,6 +131,12 @@ def verdict(trouvailles: list[Trouvaille]) -> tuple[str, bool]:
                         f"({detail}) — langage que Bébitre ne sait pas lire")
     if b["sautes"]:
         reserves.append(f"{b['sautes']} fichier(s) ont été sautés (illisibles ou trop gros)")
+    c = next((t for t in trouvailles if t.etape == "carte"), None)
+    if c is not None and c.extra.get("ailleurs"):
+        reserves.append("la carte a fait sauter " + ", ".join(d + "/" for d in c.extra["ailleurs"])
+                        + " (secrets cherchés quand même)")
+    if c is not None and c.extra.get("changes"):
+        reserves.append("la carte du projet est à rafraîchir")
     if b["par_motifs"]:
         reserves.append(f"{b['par_motifs']} fichier(s) n'ont été lus que PAR MOTIFS — "
                         "des indices, pas des preuves ; ne rien y trouver ne veut pas dire "
@@ -138,6 +187,9 @@ def construire_markdown(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> st
     L.append("")
     L.append(("✅ " if feu_vert else "⚠️ " if not reelles or b["non_fiable"] else "") + phrase)
     L.append("")
+
+    # -- La carte du projet (en haut : rien de sauté ne doit passer inaperçu) --
+    L.extend(section_carte(trouvailles))
 
     # -- Ce qui a été regardé ---------------------------------------------
     L.append("## Ce que l'araignée a regardé (et pas regardé)")
@@ -212,6 +264,7 @@ def construire_markdown(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> st
     # -- Détail ------------------------------------------------------------
     detail = [t for t in trouvailles
               if t.etape not in ETAPES_CONTEXTE
+              and not t.extra.get("muette")
               and not (t.etape == "balayage" and t.categorie == "Bilan du balayage")
               and t.categorie != "Limites actives pendant les attaques"]
     if detail:
@@ -234,6 +287,8 @@ def construire_markdown(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> st
                 L.append(f"- *Problème :* {t.description}")
             if t.reparation:
                 L.append(f"- *Réparation :* {t.reparation}")
+            if t.extra.get("carte"):
+                L.append(f"- *Carte :* {t.extra['carte']} (avant : {t.extra.get('gravite_avant', '?')})")
             if t.preuve:
                 preuve = t.preuve if len(t.preuve) < 500 else t.preuve[:500] + "…"
                 L.append("- *Preuve :*")
@@ -273,6 +328,7 @@ def construire_json(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> str:
         "code_non_analyse": b["non_analyses"],
         "lus_par_motifs": b["par_motifs_detail"],
         "appels_tus": b["tus_detail"],
+        "carte": next((t.extra for t in trouvailles if t.etape == "carte"), None),
         "resume": compter_par_gravite(failles_reelles(trouvailles)),
         "trouvailles": [t.to_dict() for t in trouvailles],
     }
