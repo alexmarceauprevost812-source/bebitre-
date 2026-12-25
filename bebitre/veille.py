@@ -145,32 +145,38 @@ def _ajouter_ignore(racine: Path, discret: bool) -> dict:
     else:
         cible, ou = racine / ".gitignore", "gitignore"
     cree = not cible.exists()
-    ancien = "" if cree else cible.read_text(encoding="utf-8", errors="replace")
+    # En OCTETS : on ne touche pas aux fins de ligne du fichier (CRLF sous Windows).
+    ancien = b"" if cree else cible.read_bytes()
+    nl = b"\r\n" if b"\r\n" in ancien else b"\n"
+    ajout = ((b"" if not ancien or ancien.endswith((b"\n", b"\r")) else nl)
+             + COMMENTAIRE_IGNORE.encode("utf-8") + nl + LIGNE_IGNORE.encode("utf-8") + nl)
     cible.parent.mkdir(parents=True, exist_ok=True)
-    with open(cible, "w", encoding="utf-8", newline="\n") as f:
-        f.write(ancien + ("" if ancien.endswith("\n") or not ancien else "\n")
-                + f"{COMMENTAIRE_IGNORE}\n{LIGNE_IGNORE}\n")
-    return {"ou": ou, "fichier": str(cible), "cree": cree}
+    cible.write_bytes(ancien + ajout)
+    return {"ou": ou, "fichier": str(cible), "cree": cree, "ajout": ajout.decode("utf-8")}
 
 
 def _retirer_ignore(info: dict) -> str | None:
+    """Défait _ajouter_ignore. Si personne n'a touché à la fin du fichier, il
+    redevient EXACTEMENT ce qu'il était, à l'octet près."""
     if info.get("ou") not in ("gitignore", "exclude"):
         return None
     cible = Path(info.get("fichier", ""))
     try:
-        lignes = cible.read_text(encoding="utf-8", errors="replace").split("\n")
+        contenu = cible.read_bytes()
     except OSError:
         return None
-    gardees = [l for l in lignes if l.strip() not in (COMMENTAIRE_IGNORE, LIGNE_IGNORE)]
-    while gardees and not gardees[-1].strip():
-        gardees.pop()
+    ajout = info.get("ajout", "").encode("utf-8")
+    if ajout and contenu.endswith(ajout):
+        reste = contenu[:-len(ajout)]
+    else:                       # le fichier a changé depuis : on retire seulement nos deux lignes
+        nos_lignes = (COMMENTAIRE_IGNORE.encode("utf-8"), LIGNE_IGNORE.encode("utf-8"))
+        reste = b"".join(l for l in contenu.splitlines(keepends=True) if l.strip() not in nos_lignes)
     suivi = _git(cible.parent, "ls-files", "--error-unmatch", cible.name)[0] == 0
     note = " — il a été enregistré dans Git entre-temps : enregistre ce changement" if suivi else ""
-    if info.get("cree") and not gardees:
+    if info.get("cree") and not reste.strip():
         cible.unlink()
         return f"{cible.name} supprimé (c'est l'installation qui l'avait créé){note}"
-    with open(cible, "w", encoding="utf-8", newline="\n") as f:
-        f.write("\n".join(gardees) + ("\n" if gardees else ""))
+    cible.write_bytes(reste)
     return f"ligne « {LIGNE_IGNORE} » retirée de {cible.name}{note}"
 
 
@@ -291,7 +297,8 @@ def desinstaller(dossier=".", tout: bool = False) -> int:
         else:
             reste.append(f"{crochet} (ce crochet n'est pas de Bébitre : je n'y touche pas)")
     config = _lire_json(dot / "veille.json", {})
-    for nom in ("veille.json", "connu.json", "journal.md", "dernier_rapport.md"):
+    for nom in ("veille.json", "connu.json", "journal.md", "dernier_rapport.md",
+                "examen_ia.json", "banc_ia.md"):
         f = dot / nom
         if f.exists():
             f.unlink()

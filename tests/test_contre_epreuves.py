@@ -61,7 +61,10 @@ def dossier(fichiers: dict):
         for rel, contenu in fichiers.items():
             p = Path(d) / rel
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(contenu, encoding="utf-8")
+            if isinstance(contenu, bytes):     # des octets exacts (ex. fins de ligne Windows)
+                p.write_bytes(contenu)
+            else:
+                p.write_text(contenu, encoding="utf-8")
         yield d
     finally:
         shutil.rmtree(d, ignore_errors=True)
@@ -1269,7 +1272,10 @@ def test_veille_off_remet_le_projet_comme_avant():
 
     def ok():
         for depart in ({"a.py": "x = 1\n"},                                      # pas de .gitignore
-                       {"a.py": "x = 1\n", ".gitignore": "*.o\nbuild/\n"}):      # un .gitignore à garder intact
+                       {"a.py": "x = 1\n", ".gitignore": "*.o\nbuild/\n"},       # un .gitignore à garder intact
+                       {"a.py": "x = 1\n", ".gitignore": b"*.o\r\nbuild/\r\n"},  # fins de ligne Windows
+                       {"a.py": "x = 1\n", ".gitignore": b"*.o\n\n\n"},         # lignes vides à la fin
+                       {"a.py": "x = 1\n", ".gitignore": b"*.o"}):               # pas de fin de ligne
             for discret in (False, True):
                 with depot(depart) as d:
                     avant = photo(d)
