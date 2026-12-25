@@ -52,7 +52,25 @@ DECLARATIONS_MAX = 12
 REPONSE_MAX = 1_000_000    # octets lus au plus dans une réponse du serveur
 PANNES_DE_SUITE = 3        # après ça, on arrête de demander
 
-CONTEXTE = 8192            # Ollama : assez de place pour l'école + une fonction
+CONTEXTE = 12288           # jetons de contexte demandés à Ollama À CHAQUE requête. Sans ça, sur une
+                           # carte de moins de 24 Go, Ollama coupe à 4 096 jetons SANS PRÉVENIR.
+REMPLISSAGE_MAX = 0.85     # au-delà, la question n'est pas posée : elle risquerait d'être coupée
+CARACTERES_PAR_JETON = 3   # estimation prudente (du code et du français)
+GARDER_CHARGE = "30m"      # le modèle reste en mémoire entre deux alertes
+MEMOIRE_MAX = 5000         # avis gardés au plus dans .bebitre/avis_ia.json
+
+# Le format de réponse, imposé jeton par jeton quand le serveur sait le faire.
+# Il garantit la FORME, pas la vérité : la vérification de Bébitre reste derrière.
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "avis": {"type": "string", "enum": ["vraie", "fausse", "je ne sais pas"]},
+        "ligne_preuve": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+        "raison": {"type": "string"},
+    },
+    "required": ["avis", "ligne_preuve", "raison"],
+    "additionalProperties": False,
+}
 
 
 # ─────────────────────────────── le branchement ───────────────────────────────
@@ -62,6 +80,47 @@ class AdresseRefusee(ValueError):
 
 class ServeurMuet(Exception):
     """Le serveur local ne répond pas (éteint, mauvais port, mauvaise réponse)."""
+    code = 0
+
+
+class QuestionTropLongue(Exception):
+    """La question ne tient pas dans le contexte : elle n'est pas posée."""
+
+
+class Memoire:
+    """Les avis déjà donnés, gardés dans .bebitre/avis_ia.json. La clé est une
+    empreinte de TOUT ce qui a été envoyé (modèle, école, question, réglages) :
+    la même question au même modèle n'est pas reposée. C'est aussi ce qui
+    permet de reprendre après une coupure : chaque avis est écrit tout de suite."""
+
+    def __init__(self, chemin):
+        self.chemin = chemin
+        self.avis: dict = {}
+        try:
+            lus = json.loads(chemin.read_text(encoding="utf-8"))
+            if isinstance(lus, dict):
+                self.avis = {k: v for k, v in lus.items() if isinstance(v, dict) and "texte" in v}
+        except (OSError, ValueError):
+            pass
+
+    @staticmethod
+    def cle(version: str, corps: dict) -> str:
+        return hashlib.sha256(version.encode("utf-8") + b"|" + corps_json(corps)).hexdigest()[:32]
+
+    def lire(self, cle: str):
+        return self.avis.get(cle)
+
+    def garder(self, cle: str, texte: str, technique: dict) -> None:
+        self.avis[cle] = {"texte": texte, "technique": technique}
+        while len(self.avis) > MEMOIRE_MAX:
+            self.avis.pop(next(iter(self.avis)))
+        try:
+            self.chemin.parent.mkdir(parents=True, exist_ok=True)
+            provisoire = self.chemin.with_suffix(".tmp")
+            provisoire.write_text(json.dumps(self.avis, ensure_ascii=False), encoding="utf-8")
+            provisoire.replace(self.chemin)
+        except OSError:
+            pass                      # la mémoire est un plus : jamais une panne
 
 
 _ADRESSE = re.compile(r"^http://127\.0\.0\.1(?::(\d{1,5}))?/?$")
@@ -87,14 +146,20 @@ class Serveur:
     la connexion est ouverte directement sur 127.0.0.1 (aucun proxy), et une
     redirection n'est jamais suivie."""
 
-    def __init__(self, adresse: str, modele: str, graine: int, delai: float = 60.0):
+    def __init__(self, adresse: str, modele: str, graine: int, delai: float = 60.0,
+                 contexte: int = CONTEXTE):
         self.port = adresse_locale(adresse)
         self.modele, self.graine, self.delai = modele, int(graine), float(delai)
+        self.contexte = int(contexte)
         self.genre = ""          # "ollama" ou "openai" (llama.cpp)
-        self.demandes = 0
+        self.demandes = 0             # questions vraiment envoyées au serveur
+        self.reprises = 0             # réponses reprises de la mémoire
         self.avant: list[dict] = []   # l'école : le rôle et les leçons corrigées
         self.version = ""             # Ollama : l'empreinte du modèle (il peut changer sous le même nom)
         self.reflechit = False        # Ollama : modèle « à réflexion » (on la coupe : réponse courte)
+        self.schema = True            # faux si le serveur a refusé le schéma JSON (repli : "json")
+        self.memoire: Memoire | None = None
+        self.dernier: dict = {}       # la fiche technique de la dernière réponse
 
     def _appel(self, methode: str, chemin: str, corps: dict | None = None, delai: float | None = None):
         connexion = http.client.HTTPConnection("127.0.0.1", self.port, timeout=delai or self.delai)
@@ -105,10 +170,14 @@ class Serveur:
             reponse = connexion.getresponse()
             brut = reponse.read(REPONSE_MAX + 1)
             if reponse.status != 200:
-                raise ServeurMuet(f"réponse {reponse.status} sur {chemin}")
+                refus = ServeurMuet(f"réponse {reponse.status} sur {chemin}")
+                refus.code = reponse.status
+                raise refus
             if len(brut) > REPONSE_MAX:
                 raise ServeurMuet("réponse trop grosse")
             return json.loads(brut.decode("utf-8", "replace"))
+        except ServeurMuet:
+            raise
         except (OSError, http.client.HTTPException, ValueError) as e:
             raise ServeurMuet(str(e) or type(e).__name__) from None
         finally:
@@ -143,12 +212,13 @@ class Serveur:
 
     def corps(self, question: str) -> tuple[str, dict]:
         """Le chemin et le corps de la demande. Réglages fixes : température 0,
-        graine fixe, réponse courte, JSON seulement."""
+        graine fixe, réponse courte, format imposé, contexte fixé à chaque fois."""
         messages = list(self.avant) + [{"role": "user", "content": question}]
         if self.genre == "ollama":
-            corps = {"model": self.modele, "messages": messages, "stream": False, "format": "json",
+            corps = {"model": self.modele, "messages": messages, "stream": False,
+                     "format": SCHEMA if self.schema else "json", "keep_alive": GARDER_CHARGE,
                      "options": {"temperature": TEMPERATURE, "seed": self.graine,
-                                 "num_predict": JETONS_MAX, "num_ctx": CONTEXTE}}
+                                 "num_predict": JETONS_MAX, "num_ctx": self.contexte}}
             if self.reflechit:      # seulement si le modèle le permet : sinon Ollama refuse la demande
                 corps["think"] = False
             return "/api/chat", corps
@@ -157,16 +227,71 @@ class Serveur:
             "temperature": TEMPERATURE, "seed": self.graine, "max_tokens": JETONS_MAX,
             "response_format": {"type": "json_object"}}
 
-    def demander(self, question: str, delai: float | None = None) -> str:
+    def jetons_estimes(self, question: str) -> int:
+        """Combien de jetons la demande va prendre, à peu près (estimation prudente)."""
+        lettres = sum(len(m["content"]) for m in self.avant) + len(question)
+        return lettres // CARACTERES_PAR_JETON + 64
+
+    def demander(self, question: str, delai: float | None = None, memoire: bool = True) -> str:
+        """Pose UNE question. Lève QuestionTropLongue si elle ne tient pas dans
+        le contexte (elle serait coupée sans prévenir), ServeurMuet si le serveur
+        ne répond pas. La fiche technique de la réponse est dans self.dernier."""
+        estime = self.jetons_estimes(question)
+        # Avec llama.cpp, c'est le serveur qui fixe son contexte : on ne peut pas le savoir ici.
+        if self.genre == "ollama" and estime + JETONS_MAX > self.contexte * REMPLISSAGE_MAX:
+            raise QuestionTropLongue(f"environ {estime} jetons pour un contexte de {self.contexte}")
         chemin, corps = self.corps(question)
+        garde = self.memoire if memoire else None
+        cle = Memoire.cle(self.version, corps) if garde else ""
+        deja = garde.lire(cle) if garde else None
+        if deja:
+            self.reprises += 1
+            self.dernier = dict(deja.get("technique") or {}, memoire=True)
+            return str(deja["texte"])
         self.demandes += 1
-        reponse = self._appel("POST", chemin, corps, delai)
+        debut = time.time()
+        try:
+            reponse = self._appel("POST", chemin, corps, delai)
+        except ServeurMuet as refus:
+            # Un vieux serveur peut refuser le schéma : on retombe UNE fois sur "json" simple.
+            if not (self.genre == "ollama" and self.schema and refus.code in (400, 422, 500)):
+                raise
+            self.schema = False
+            chemin, corps = self.corps(question)
+            cle = Memoire.cle(self.version, corps) if garde else ""
+            reponse = self._appel("POST", chemin, corps, delai)
         try:
             if self.genre == "ollama":
-                return str(reponse["message"]["content"])
-            return str(reponse["choices"][0]["message"]["content"])
-        except (KeyError, IndexError, TypeError):
+                texte = str(reponse["message"]["content"])
+                technique = {"jetons_question": reponse.get("prompt_eval_count"),
+                             "jetons_reponse": reponse.get("eval_count"),
+                             "fin": reponse.get("done_reason")}
+            else:
+                choix = reponse["choices"][0]
+                texte = str(choix["message"]["content"])
+                usage = reponse.get("usage") or {}
+                technique = {"jetons_question": usage.get("prompt_tokens"),
+                             "jetons_reponse": usage.get("completion_tokens"),
+                             "fin": choix.get("finish_reason")}
+        except (KeyError, IndexError, TypeError, AttributeError):
             raise ServeurMuet("réponse du serveur sans texte") from None
+        technique.update(contexte=self.contexte if self.genre == "ollama" else None, estime=estime,
+                         secondes=round(time.time() - debut, 1), memoire=False)
+        self.dernier = technique
+        if garde and not pas_fiable(technique):
+            garde.garder(cle, texte, technique)
+        return texte
+
+
+def pas_fiable(technique: dict) -> str:
+    """Pourquoi une réponse ne peut pas être crue, d'après sa fiche technique.
+    "" = rien à signaler."""
+    if technique.get("fin") == "length":
+        return "réponse coupée par la limite de jetons"
+    posees, contexte = technique.get("jetons_question"), technique.get("contexte")
+    if isinstance(posees, int) and isinstance(contexte, int) and posees >= contexte * 0.95:
+        return "contexte plein : la question a pu être coupée"
+    return ""
 
 
 def corps_json(corps: dict) -> bytes:
@@ -233,11 +358,126 @@ def sans_commentaires(contenu: str, ext: str, nom: str = "") -> list[str]:
     return [_PRUDENT_LIGNE.sub("", l) for l in contenu.split("\n")]
 
 
+# ───────────── le code des fonctions appelées (ce que le modèle ne verrait pas) ─────────────
+# Mesuré par la recherche : une fonction au nom rassurant dont on ne montre pas le
+# code trompe les modèles ; montrer son corps règle presque tout. Bébitre montre donc
+# le corps des fonctions et macros du projet appelées juste avant l'alerte, et refuse
+# un « fausse » dont la preuve repose sur une fonction qu'il n'a pas pu montrer.
+MOTS_C = frozenset("if for while switch return sizeof do else case goto typedef struct union enum "
+                   "defined alignof _Alignof __attribute__ static_assert _Static_assert".split())
+LIBC = frozenset("""memcpy memmove memset memcmp memchr strlen strnlen strcpy strncpy strcat strncat
+    strcmp strncmp strcasecmp strncasecmp strchr strrchr strstr strdup strndup strtol strtoul strtoll
+    strtoull strtod atoi atol snprintf sprintf vsnprintf vsprintf printf fprintf sscanf scanf fscanf
+    malloc calloc realloc free alloca abs labs fopen fclose fread fwrite fgets fputs fgetc fputc getc
+    putc puts read write open close unlink stat lstat fstat time localtime localtime_r opendir readdir
+    closedir qsort bsearch isdigit isalpha isalnum isspace toupper tolower offsetof va_start va_end
+    va_arg assert exit abort strcspn strspn strpbrk strtok strtok_r strerror memccpy stpcpy
+    stpncpy strlcpy strlcat fseek ftell rewind fflush feof ferror getenv realpath S_ISDIR S_ISREG
+    htons htonl ntohs ntohl""".split())
+APPELEES_MAX = 3           # fonctions appelées montrées au plus
+LIGNES_APPELEE_MAX = 30    # lignes montrées au plus pour chacune
+_APPEL_C = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
+_MACRO_FONCTION = re.compile(r"^\s*#\s*define\s+([A-Za-z_]\w*)\(")
+
+
+def appels_de(ligne: str) -> list[str]:
+    """Les fonctions et macros appelées sur une ligne de C (textes blanchis)."""
+    return [n for n in _APPEL_C.findall(_CHAINES.sub('""', ligne)) if n not in MOTS_C]
+
+
+def _arguments_de(texte: str, ouvrante: int) -> list[str]:
+    """Les arguments d'un appel dont la parenthèse ouvrante est à cette position."""
+    niveau, debut, sortie = 0, ouvrante + 1, []
+    for i in range(ouvrante, len(texte)):
+        c = texte[i]
+        if c in "([":
+            niveau += 1
+        elif c in ")]":
+            niveau -= 1
+            if niveau == 0:
+                sortie.append(texte[debut:i])
+                return sortie
+        elif c == "," and niveau == 1:
+            sortie.append(texte[debut:i])
+            debut = i + 1
+    return sortie
+
+
+def en_cause(ligne_alerte: str) -> tuple[list[str], list[str]]:
+    """(tampons, tailles) : les noms que l'alerte utilise comme destination/source,
+    et ceux de sa taille. Un tampon passé à une fonction peut être modifié par
+    elle ; une taille passée par valeur, non."""
+    texte = _CHAINES.sub('""', ligne_alerte)
+    appels = list(_APPEL_C.finditer(texte))
+    dangereux = [m for m in appels if m.group(1) in LIBC] or appels
+    if not dangereux:
+        return [], []
+    arguments = _arguments_de(texte, dangereux[0].end() - 1)
+    noms = lambda morceaux: list(dict.fromkeys(      # noqa: E731
+        n for a in morceaux for n in re.findall(r"[A-Za-z_]\w*", a)
+        if n not in MOTS_C and not re.search(r"\b" + n + r"\s*\(", a)))
+    return noms(arguments[:2]), [n for n in noms(arguments[2:]) if n not in noms(arguments[:2])]
+
+
+def definitions_c(code: list[str]) -> dict:
+    """{nom: lignes} des fonctions et des macros à paramètres DÉFINIES dans ce
+    fichier (code déjà sans commentaires)."""
+    trouvees: dict = {}
+    structure = [_CHAINES.sub(lambda m: '"' + " " * (len(m.group(0)) - 2) + '"', l) for l in code]
+    niveau, ouvre, i = 0, None, 0
+    while i < len(code):
+        macro = _MACRO_FONCTION.match(code[i])
+        if macro and niveau == 0:
+            fin = i
+            while code[fin].rstrip().endswith("\\") and fin + 1 < len(code):
+                fin += 1
+            trouvees.setdefault(macro.group(1), [l.rstrip() for l in code[i:fin + 1]])
+            i = fin + 1
+            continue
+        for c in structure[i]:
+            if c == "{":
+                if niveau == 0:
+                    ouvre = i
+                niveau += 1
+            elif c == "}" and niveau > 0:
+                niveau -= 1
+                if niveau == 0 and ouvre is not None:
+                    debut = _debut_entete(structure, ouvre)
+                    entete = " ".join(structure[debut:ouvre + 1]).split("{")[0]
+                    noms = [n for n in _APPEL_C.findall(entete) if n not in MOTS_C]
+                    if noms and "=" not in entete.split("(")[0]:
+                        trouvees.setdefault(noms[0], [l.rstrip() for l in code[debut:i + 1]])
+                    ouvre = None
+        i += 1
+    return trouvees
+
+
+def index_du_projet(cfg: ConfigBebitre, fichiers) -> dict:
+    """{nom: [(fichier, lignes), …]} pour tout le C du projet. Sert à montrer au
+    modèle le corps d'une fonction appelée qui vit dans un autre fichier."""
+    from .etapes.lecture_c import EXT_C
+    from .utils import chemin_relatif
+    index: dict = {}
+    for chemin in fichiers:
+        if chemin.suffix.lower() not in EXT_C or cfg.temps_ecoule():
+            continue
+        contenu = lire_texte(chemin)
+        if not contenu:
+            continue
+        rel = chemin_relatif(chemin, cfg.racine)
+        for nom, lignes in definitions_c(sans_commentaires(contenu, chemin.suffix.lower(), chemin.name)).items():
+            index.setdefault(nom, []).append((rel, lignes))
+    return index
+
+
 @dataclass
 class Extrait:
     """Ce qui est montré au modèle pour UNE alerte."""
     lignes: dict = field(default_factory=dict)        # numéro → code (dans la fonction)
     declarations: dict = field(default_factory=dict)  # numéro → code (hors de la fonction)
+    appelees: dict = field(default_factory=dict)      # nom → (fichier, lignes) : corps montrés
+    inconnues: list = field(default_factory=list)     # appelées, en cause, mais code introuvable
+    langage_c: bool = False
     alerte: int = 0                                   # le numéro de la ligne signalée
     genre: str = "voisinage"                          # "fonction" ou "voisinage"
     coupe: bool = False                               # fonction trop longue : montrée en partie
@@ -282,7 +522,8 @@ def _fenetre(debut: int, fin: int, idx: int) -> tuple[list[int], bool]:
     return sorted(set(range(debut, min(debut + 5, fin + 1))) | set(range(bas, haut + 1))), True
 
 
-def extraire(contenu: str, ext: str, ligne: int, nom: str = "", macros=None) -> Extrait | None:
+def extraire(contenu: str, ext: str, ligne: int, nom: str = "", macros=None,
+             index: dict | None = None, rel: str = "") -> Extrait | None:
     """La fonction complète autour de la ligne de l'alerte + les déclarations en
     cause. Rien d'autre. None si la ligne n'existe pas."""
     code = sans_commentaires(contenu, ext, nom)
@@ -361,6 +602,40 @@ def extraire(contenu: str, ext: str, ligne: int, nom: str = "", macros=None) -> 
         elif macros is not None and macros._brut(constante) is not None:
             extrait.declarations[sans_numero] = f"#define {constante} {macros._brut(constante)}"
             sans_numero -= 1                 # défini ailleurs dans le projet : montré sans numéro
+
+    # Le code des fonctions appelées juste avant l'alerte, quand elles touchent à ce
+    # que l'alerte utilise (la destination, la taille).
+    from .etapes.lecture_c import EXT_C
+    extrait.langage_c = ext in EXT_C
+    if extrait.langage_c:
+        ici = definitions_c(code)
+        soi = next((n for n, lignes in ici.items() if lignes and code[choisis[0]].rstrip() == lignes[0]), "")
+        vues: list[str] = []
+        tampons, tailles = en_cause(code[idx])
+        for i in sorted((i for i in choisis if idx - 15 <= i <= idx), key=lambda i: idx - i):
+            ligne_i = _CHAINES.sub('""', code[i])
+            garde = bool(re.match(r"\s*(?:[A-Za-z_]\w*\s*\(|(?:\}\s*)?(?:else\s+)?(?:if|while)\b)", ligne_i))
+            touche = (any(re.search(r"\b" + re.escape(n) + r"\b", ligne_i) for n in tampons)
+                      or any(re.search(r"(?:\b" + re.escape(n) + r"\s*=(?!=)|&\s*" + re.escape(n) + r"\b)", ligne_i)
+                             for n in tailles)
+                      # une fonction qui reçoit la taille peut aussi tout arrêter : « verifier(n); »,
+                      # « if (!valide(n)) return; ». On veut voir son code.
+                      or (garde and any(re.search(r"\b" + re.escape(n) + r"\b", ligne_i)
+                                        for n in tailles if not n.isupper())))
+            if i != idx and not touche:
+                continue
+            vues += [a for a in appels_de(code[i]) if a not in LIBC and a != soi and a not in vues]
+        for appelee in vues:
+            ailleurs = (index or {}).get(appelee, [])
+            du_fichier = [(rel, ici[appelee])] if appelee in ici else [d for d in ailleurs if d[0] == rel]
+            choix = du_fichier or (ailleurs if len(ailleurs) == 1 else [])
+            if not choix:
+                extrait.inconnues.append(appelee)      # introuvable, ou définie à plusieurs endroits
+            elif len(extrait.appelees) < APPELEES_MAX:
+                fichier, lignes = choix[0]
+                if len(lignes) > LIGNES_APPELEE_MAX:
+                    lignes = lignes[:LIGNES_APPELEE_MAX] + ["    … (la suite n'est pas montrée)"]
+                extrait.appelees[appelee] = (fichier, lignes)
     return extrait
 
 
@@ -388,6 +663,14 @@ def question(motif: str, fichier: str, ligne: int, description: str,
     L += ["", "CARTE DU PROJET (pour ce fichier)"] + [f"- {c}" for c in carte]
     if extrait.declarations:
         L += ["", "DÉCLARATIONS (hors de la fonction)", _numerote(extrait.declarations)]
+    if extrait.appelees:
+        L += ["", "FONCTIONS APPELÉES (leur code, sans numéro de ligne : la preuve se donne dans le CODE plus bas)"]
+        for nom, (fichier, lignes) in extrait.appelees.items():
+            L.append(f"--- {nom}" + (f" ({fichier})" if fichier else ""))
+            L += [f"     | {l}" for l in lignes]
+    if extrait.inconnues:
+        L += ["", "APPELÉES MAIS PAS MONTRÉES (leur code est introuvable : on ne sait pas ce qu'elles font) : "
+              + ", ".join(extrait.inconnues[:5])]
     if extrait.genre == "fonction" and not extrait.coupe:
         titre = "CODE (la fonction complète ; commentaires retirés)"
     elif extrait.genre == "fonction":
@@ -406,10 +689,11 @@ class Avis:
     raison: str = ""
     rejete: str = ""           # pourquoi la réponse a été rejetée ("" = acceptée)
     demande: bool = True       # faux : la question n'a pas pu être posée
+    technique: dict = field(default_factory=dict)   # jetons, contexte, fin, secondes, mémoire
 
     def to_dict(self) -> dict:
         return {"avis": self.avis, "ligne_preuve": self.ligne_preuve, "raison": self.raison,
-                "rejete": self.rejete, "demande": self.demande}
+                "rejete": self.rejete, "demande": self.demande, "technique": self.technique}
 
 
 _LIEN = re.compile(r"(?:https?|ftp|file)://\S+|www\.\S+", re.IGNORECASE)
@@ -464,6 +748,13 @@ def verifier(reponse: str, extrait: Extrait) -> Avis:
     if avis == "fausse" and preuve == extrait.alerte and not _COMPARAISON.search(
             _CHAINES.sub('""', extrait.montrees()[preuve])):
         return rejet("la ligne de preuve est la ligne signalée, et aucune borne n'y est écrite")
+    # Mesuré par la recherche : une fonction au nom rassurant, dont on ne voit pas le
+    # code, trompe les modèles. Une preuve ne peut pas reposer là-dessus.
+    if avis == "fausse" and extrait.langage_c:
+        texte_preuve = _CHAINES.sub('""', extrait.montrees()[preuve])
+        cachees = [a for a in appels_de(texte_preuve) if a not in LIBC and a not in extrait.appelees]
+        if cachees and not _COMPARAISON.search(texte_preuve):
+            return rejet(f"la preuve repose sur « {cachees[0]} », dont le code n'est pas montré")
     return Avis(avis=avis, ligne_preuve=preuve, raison=propre(data["raison"]))
 
 
@@ -481,8 +772,24 @@ def _note(etat: str, texte: str, **extra) -> Trouvaille:
                       description=texte, extra={"etat": etat, **extra})
 
 
+def avis_de(serveur: Serveur, texte: str, extrait: Extrait, delai: float | None = None,
+            memoire: bool = True) -> Avis:
+    """Pose la question et vérifie tout : la forme de la réponse, la preuve, et
+    la fiche technique (réponse coupée, contexte plein). Lève ServeurMuet."""
+    try:
+        reponse = serveur.demander(texte, delai, memoire)
+    except QuestionTropLongue as e:
+        return Avis(rejete=f"question trop longue pour le contexte ({e})", demande=False)
+    avis = verifier(reponse, extrait)
+    doute = pas_fiable(serveur.dernier)
+    if doute and not avis.rejete:
+        avis = Avis(avis=NSP, rejete=doute)
+    avis.technique = dict(serveur.dernier)
+    return avis
+
+
 def demander_avis(cfg: ConfigBebitre, serveur: Serveur, t: Trouvaille, macros=None,
-                  contenus: dict | None = None) -> tuple[Avis, Extrait | None]:
+                  contenus: dict | None = None, index: dict | None = None) -> tuple[Avis, Extrait | None]:
     """UNE alerte, UNE question. Lève ServeurMuet si le serveur ne répond pas."""
     chemin = cfg.racine / t.fichier
     if not cfg.chemin_autorise(chemin):
@@ -495,7 +802,8 @@ def demander_avis(cfg: ConfigBebitre, serveur: Serveur, t: Trouvaille, macros=No
     if contenu is None:
         return Avis(rejete="fichier illisible", demande=False), None
     from .etapes.etape2_defenses import extension_effective
-    extrait = extraire(contenu, extension_effective(chemin), t.ligne, chemin.name, macros)
+    extrait = extraire(contenu, extension_effective(chemin), t.ligne, chemin.name, macros,
+                       index, t.fichier.replace("\\", "/"))
     if extrait is None:
         return Avis(rejete="ligne introuvable", demande=False), None
     description = re.split(r"(?<=[.!?])\s", t.description.strip(), maxsplit=1)[0][:300]
@@ -503,7 +811,7 @@ def demander_avis(cfg: ConfigBebitre, serveur: Serveur, t: Trouvaille, macros=No
                      extrait, _carte_du_fichier(cfg, t.fichier.replace("\\", "/")))
     restant = cfg.temps_restant()
     delai = serveur.delai if restant is None else max(1.0, min(serveur.delai, restant))
-    return verifier(serveur.demander(texte, delai), extrait), extrait
+    return avis_de(serveur, texte, extrait, delai), extrait
 
 
 def passer(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> Trouvaille | None:
@@ -518,7 +826,8 @@ def passer(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> Trouvaille | No
     alertes = a_relire(trouvailles)
     base = {"modele": modele, "adresse": cfg.ia_adresse, "alertes": len(alertes)}
     try:
-        serveur = Serveur(cfg.ia_adresse, modele, cfg.graine, cfg.ia_delai)
+        serveur = Serveur(cfg.ia_adresse, modele, cfg.graine, cfg.ia_delai,
+                          getattr(cfg, "ia_contexte", CONTEXTE) or CONTEXTE)
     except AdresseRefusee as e:
         return _note("adresse", f"IA locale non utilisée : {e} L'audit a continué sans elle.", **base)
     from . import ecole_ia
@@ -540,6 +849,8 @@ def passer(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> Trouvaille | No
         return _note("eteint", f"IA locale non utilisée : le serveur local ne répond pas ({e}). "
                                "L'audit a continué sans elle ; aucun avis n'a été donné.", **base)
     cfg.debut_etape()     # l'examen ne mange pas le temps prévu pour relire les alertes
+    if not getattr(cfg, "ia_sans_memoire", False):
+        serveur.memoire = Memoire(cfg.dossier_rapports / "avis_ia.json")
     base["examen"] = {k: examen[k] for k in ("note", "sur", "graves", "passe", "date")}
     base["examen"]["repasse"] = repasse
     if not examen["passe"]:
@@ -553,9 +864,14 @@ def passer(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> Trouvaille | No
         macros = macros_du_projet(cfg, balayage.obtenir(cfg).fichiers)
     except Exception:
         macros = None
+    try:
+        cfg.progres("IA locale : repérage des fonctions du projet…")
+        index = index_du_projet(cfg, balayage.obtenir(cfg).fichiers)
+    except Exception:
+        index = None
     compte = {"vraie": 0, "fausse": 0, NSP: 0}
     rejets: dict[str, int] = {}
-    pannes = pannes_de_suite = partiels = non_demandes = faits = 0
+    pannes = pannes_de_suite = partiels = non_demandes = faits = trop_longues = 0
     arret = ""
     contenus: dict = {}
     for t in alertes:
@@ -568,7 +884,7 @@ def passer(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> Trouvaille | No
             continue
         cfg.progres(f"IA locale : {t.fichier}:{t.ligne}")
         try:
-            avis, extrait = demander_avis(cfg, serveur, t, macros, contenus)
+            avis, extrait = demander_avis(cfg, serveur, t, macros, contenus, index)
             pannes_de_suite = 0
         except ServeurMuet:
             pannes += 1
@@ -583,6 +899,8 @@ def passer(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> Trouvaille | No
             continue
         if not avis.demande:
             non_demandes += 1
+            if "trop longue" in avis.rejete:
+                trop_longues += 1
             continue
         faits += 1
         if avis.rejete:
@@ -594,7 +912,9 @@ def passer(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> Trouvaille | No
         t.extra["ia"] = {**avis.to_dict(), "modele": modele,
                          "vu": ("fonction complète" if extrait and extrait.genre == "fonction"
                                 and not extrait.coupe else "fonction en partie" if extrait
-                                and extrait.genre == "fonction" else "lignes autour")}
+                                and extrait.genre == "fonction" else "lignes autour"),
+                         "appelees": sorted(extrait.appelees) if extrait else [],
+                         "pas_montrees": list(extrait.inconnues) if extrait else []}
     nb_rejets = sum(rejets.values())
     texte = (f"{faits} alerte(s) relue(s) par « {modele} » ({examen['note']}/{examen['sur']} à l'examen) : "
              f"{compte['vraie']} vraie(s), "
@@ -605,8 +925,12 @@ def passer(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> Trouvaille | No
     return _note("ok", texte, **base, relues=faits, vraies=compte["vraie"], fausses=compte["fausse"],
                  nsp=compte[NSP], rejets=nb_rejets, rejets_detail=rejets, pannes=pannes,
                  non_demandes=non_demandes, arret=arret, en_partie=partiels,
-                 demandes=serveur.demandes, secondes=round(time.time() - debut, 1),
-                 reglages={"temperature": TEMPERATURE, "graine": serveur.graine, "jetons_max": JETONS_MAX})
+                 demandes=serveur.demandes, reprises=serveur.reprises, trop_longues=trop_longues,
+                 secondes=round(time.time() - debut, 1), version=serveur.version,
+                 reglages={"temperature": TEMPERATURE, "graine": serveur.graine, "jetons_max": JETONS_MAX,
+                           "contexte": serveur.contexte if serveur.genre == "ollama" else None,
+                           "format": ("schéma JSON" if serveur.schema and serveur.genre == "ollama"
+                                      else "JSON simple")})
 
 
 def ordre_du_rapport(detail: list[Trouvaille]) -> tuple[list[Trouvaille], list[Trouvaille]]:

@@ -298,7 +298,7 @@ def desinstaller(dossier=".", tout: bool = False) -> int:
             reste.append(f"{crochet} (ce crochet n'est pas de Bébitre : je n'y touche pas)")
     config = _lire_json(dot / "veille.json", {})
     for nom in ("veille.json", "connu.json", "journal.md", "dernier_rapport.md",
-                "examen_ia.json", "banc_ia.md"):
+                "examen_ia.json", "banc_ia.md", "avis_ia.json", "avis_ia.tmp"):
         f = dot / nom
         if f.exists():
             f.unlink()

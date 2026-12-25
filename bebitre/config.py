@@ -113,6 +113,13 @@ class ConfigBebitre:
     ia_adresse: str = "http://127.0.0.1:11434"
     # Secondes maximum pour UN avis.
     ia_delai: float = 60.0
+    # Jetons de contexte demandés à Ollama à chaque requête (jamais sa valeur par défaut).
+    ia_contexte: int = 12288
+    # Ne pas se servir des avis déjà gardés dans .bebitre/avis_ia.json.
+    ia_sans_memoire: bool = False
+
+    # Écrire aussi le rapport au format SARIF (GitHub, VS Code… savent le lire).
+    sarif: bool = False
 
     # Fonction appelée avec le chemin du fichier en cours (progression).
     # Réglée au moment de l'exécution ; pas sérialisable.

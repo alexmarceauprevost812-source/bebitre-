@@ -75,6 +75,8 @@ def passer_le_banc(projet, modele: str, adresse: str = ia.ADRESSE_DEFAUT, delai:
     serveur.avant = ecole.messages()
     serveur.reconnaitre()
     en_lecon = ecole.sources()        # ces alertes-là, le modèle les a vues corrigées
+    serveur.memoire = ia.Memoire(cfg.dossier_rapports / "avis_ia.json")
+    index = ia.index_du_projet(cfg, balayage.obtenir(cfg).fichiers)
     par_empreinte: dict = {}
     for cle, t in candidates(cfg, {r[0] for r in reference}):
         par_empreinte.setdefault(cle, t)
@@ -93,7 +95,7 @@ def passer_le_banc(projet, modele: str, adresse: str = ia.ADRESSE_DEFAUT, delai:
         if progres:
             progres(f"banc : {fichier}:{t.ligne}")
         try:
-            avis, _ = ia.demander_avis(cfg, serveur, t, None, contenus)
+            avis, _ = ia.demander_avis(cfg, serveur, t, None, contenus, index)
         except ia.ServeurMuet:
             bilan["pannes"] += 1
             bilan["detail"].append((fichier, ligne, attendu, "pas de réponse"))
@@ -135,7 +137,9 @@ def texte_du_bilan(b: dict) -> str:
     L += [f"  Le vrai défaut (bureau/atelier.c:77)      : « {b['vrai_defaut']} »"
           + ("   (vu en leçon : il le récite)" if b.get("vrai_en_lecon") else ""),
           f"  Les {b['correctes']} alertes où le code est correct :",
-          f"      jugées « fausse » (bien vu)            : {b['bien_vues']}",
+          f"      jugées « fausse » (bien vu)            : {b['bien_vues']}"
+          + "   (vraie réussite quelque part entre {} % et {} %)".format(
+              *__import__("bebitre.ecole_ia", fromlist=["wilson"]).wilson(b["bien_vues"], b["correctes"])),
           f"      « je ne sais pas » (prudent)           : {b['prudentes']}",
           f"      jugées « vraie » (alerte gardée à tort) : {b['gardees']}",
           f"  Vues en leçon (hors score : il récite)    : {b['recitees']}",

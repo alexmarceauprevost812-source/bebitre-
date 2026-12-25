@@ -119,7 +119,10 @@ def section_ia(trouvailles: list[Trouvaille]) -> list[str]:
     def lignes_ecole() -> list[str]:
         sortie = []
         if examen:
-            sortie.append(f"- **Note à l'examen : {examen['note']}/{examen['sur']}**"
+            from .ecole_ia import wilson
+            bas, haut = wilson(examen["note"], examen["sur"])
+            sortie.append(f"- **Note à l'examen : {examen['note']}/{examen['sur']}** "
+                          f"(vraie réussite quelque part entre {bas} % et {haut} %)"
                           + (f" — {examen['graves']} faute(s) grave(s)" if examen.get("graves") else "")
                           + f" (passé le {examen.get('date')}"
                           + (", à l'instant" if examen.get("repasse") else "")
@@ -141,7 +144,21 @@ def section_ia(trouvailles: list[Trouvaille]) -> list[str]:
                 + " ; ".join(f"{k} ×{v}" for k, v in e["rejets_detail"].items()) + "."))
     if e.get("non_demandes"):
         L.append(f"- ⚠️ {e['non_demandes']} alerte(s) SANS avis"
-                 + (f" : {e['arret']}" if e.get("arret") else "") + ".")
+                 + (f" : {e['arret']}" if e.get("arret") else "")
+                 + (f" ({e['trop_longues']} question(s) trop longue(s) pour le contexte : pas posées, "
+                    "plutôt que coupées sans prévenir)" if e.get("trop_longues") else "") + ".")
+    reglages = e.get("reglages") or {}
+    L.append("- Réglages : température " + str(reglages.get("temperature")) + ", graine "
+             + str(reglages.get("graine")) + ", " + str(reglages.get("jetons_max")) + " jetons au plus, "
+             + str(reglages.get("format"))
+             + (f", contexte fixé à {reglages['contexte']} jetons à chaque question" if reglages.get("contexte")
+                else ", contexte décidé par le serveur (llama.cpp) : une question trop longue peut y être "
+                     "coupée sans prévenir")
+             + (f" ; modèle `{e['version']}`" if e.get("version") else "") + ".")
+    if e.get("reprises"):
+        L.append(f"- {e['reprises']} avis repris de la mémoire (`.bebitre/avis_ia.json`) : même question, "
+                 f"même modèle, même école. {e.get('demandes', 0)} question(s) vraiment posée(s) cette fois. "
+                 "`--ia-sans-memoire` pour tout reposer.")
     if e.get("en_partie"):
         L.append(f"- {e['en_partie']} avis donnés sur du code montré en partie (fonction trop "
                  "longue, ou pas de fonction autour).")
@@ -277,6 +294,7 @@ def construire_markdown(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> st
 
     # -- Le deuxième regard de l'IA locale (modèle, avis rejetés, deux colonnes) --
     L.extend(section_ia(trouvailles))
+    n = next((t for t in trouvailles if t.etape == "ia"), None)
 
     # -- Ce qui a été regardé ---------------------------------------------
     L.append("## Ce que l'araignée a regardé (et pas regardé)")
@@ -389,7 +407,17 @@ def construire_markdown(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> st
                 L.append(f"- *Avis IA ({a.get('modele')}) :* **{a['avis']}**"
                          + (f" — ligne de preuve : {a['ligne_preuve']}" if a.get("ligne_preuve") else "")
                          + (f" — « {a['raison']} »" if a.get("raison") else "")
-                         + f" (vu : {a.get('vu', '?')}). Un avis, pas une preuve.")
+                         + f" (vu : {a.get('vu', '?')}"
+                         + (f" + le code de {', '.join(a['appelees'])}" if a.get("appelees") else "")
+                         + (f" ; PAS montrées : {', '.join(a['pas_montrees'][:5])}" if a.get("pas_montrees") else "")
+                         + "). Un avis, pas une preuve.")
+            technique = (a or {}).get("technique") or {}
+            if technique:
+                L.append(f"  - *Fiche technique :* {technique.get('jetons_question', '?')} jetons lus"
+                         + (f" sur {technique['contexte']}" if technique.get("contexte") else "")
+                         + f", {technique.get('jetons_reponse', '?')} écrits, fin « {technique.get('fin', '?')} », "
+                         + f"{technique.get('secondes', '?')} s"
+                         + (" — repris de la mémoire" if technique.get("memoire") else ""))
             if t.preuve:
                 preuve = t.preuve if len(t.preuve) < 500 else t.preuve[:500] + "…"
                 L.append("- *Preuve :*")
@@ -399,6 +427,17 @@ def construire_markdown(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> st
                 L.append("  ```")
             L.append("")
 
+    L.append("## Ce que Bébitre ne sait pas faire")
+    L.append("")
+    L.append("- Suivre une donnée d'un fichier à l'autre : elle lit fonction par fonction.")
+    L.append("- Comprendre le C, l'assembleur et les autres langages lus « par motifs » : elle y "
+             "reconnaît des écritures risquées, rien de plus.")
+    L.append("- Prouver qu'il n'y a pas de faille. « Rien trouvé » veut dire « rien trouvé par ces "
+             "méthodes », jamais « projet sûr ».")
+    if n is not None:
+        L.append("- Remplacer ta relecture par celle de l'IA : son avis classe les alertes, il n'en "
+                 "retire aucune, et un modèle se trompe avec aplomb.")
+    L.append("")
     L.append("## À retenir")
     L.append("")
     L.append("- Si une **vraie clé** est sortie : révoque-la et génères-en une "
@@ -437,6 +476,63 @@ def construire_json(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> str:
     return json.dumps(data, ensure_ascii=False, indent=2)
 
 
+NIVEAU_SARIF = {GRAVITE_CRITIQUE: "error", GRAVITE_HAUTE: "error",
+                GRAVITE_MOYENNE: "warning", GRAVITE_BASSE: "note"}
+
+
+def construire_sarif(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> str:
+    """Le rapport au format SARIF 2.1.0 (le format d'échange des outils d'analyse :
+    GitHub, VS Code et d'autres savent le lire). Écrit par Bébitre elle-même.
+    Comme le reste du rapport : aucun secret en clair dedans."""
+    import hashlib
+    import re as _re
+    from . import __version__
+    regles: dict = {}
+    resultats = []
+    for t in _detail_filtre(trier(trouvailles)):
+        if t.gravite not in NIVEAU_SARIF:
+            continue
+        categorie = _re.sub(r" \(×\d+[^)]*\)$", "", t.categorie)
+        identifiant = "bebitre/" + (_re.sub(r"[^a-z0-9]+", "-", _sans_accents(categorie).lower()).strip("-") or "alerte")
+        regles.setdefault(identifiant, {
+            "id": identifiant, "name": categorie,
+            "shortDescription": {"text": categorie},
+            "help": {"text": t.reparation or "Voir le rapport Bébitre."},
+            "properties": {"etape": t.etape}})
+        message = t.description + (f" Réparation : {t.reparation}" if t.reparation else "")
+        resultat = {
+            "ruleId": identifiant, "level": NIVEAU_SARIF[t.gravite],
+            "message": {"text": message or categorie},
+            "partialFingerprints": {"bebitre/v1": hashlib.sha256(
+                "|".join([categorie, (t.fichier or "").replace("\\", "/"), t.preuve]).encode("utf-8", "replace")
+            ).hexdigest()[:20]},
+            "properties": {"gravite": t.gravite, "par_motifs": bool(t.extra.get("par_motifs"))}}
+        if t.fichier:
+            emplacement = {"artifactLocation": {"uri": t.fichier.replace("\\", "/"), "uriBaseId": "%SRCROOT%"}}
+            if t.ligne:
+                emplacement["region"] = {"startLine": int(t.ligne)}
+            resultat["locations"] = [{"physicalLocation": emplacement}]
+        avis = t.extra.get("ia")
+        if avis:      # l'avis de l'IA locale : une étiquette, jamais une suppression
+            resultat["properties"]["avis_ia"] = "rejeté" if avis.get("rejete") else avis.get("avis")
+        resultats.append(resultat)
+    phrase, feu_vert = verdict(trouvailles)
+    return json.dumps({
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {"name": "Bebitre", "semanticVersion": __version__,
+                                "informationUri": "https://github.com/alexmarceauprevost812-source/bebitre-",
+                                "rules": list(regles.values())}},
+            "results": resultats,
+            "properties": {"verdict": phrase, "feu_vert": feu_vert},
+        }]}, ensure_ascii=False, indent=2)
+
+
+def _sans_accents(texte: str) -> str:
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFD", texte) if unicodedata.category(c) != "Mn")
+
+
 def ecrire_rapports(cfg: ConfigBebitre, trouvailles: list[Trouvaille],
                     horodatage: str | None = None) -> dict[str, Path]:
     """Écrit le rapport en Markdown et en JSON. Retourne les chemins.
@@ -454,7 +550,11 @@ def ecrire_rapports(cfg: ConfigBebitre, trouvailles: list[Trouvaille],
     chemin_json.write_text(construire_json(cfg, trouvailles), encoding="utf-8")
     dernier = dossier / "dernier_rapport.md"
     dernier.write_text(md, encoding="utf-8")
-    return {"markdown": chemin_md, "json": chemin_json, "dernier": dernier}
+    chemins = {"markdown": chemin_md, "json": chemin_json, "dernier": dernier}
+    if getattr(cfg, "sarif", False):
+        chemins["sarif"] = dossier / f"rapport_{horodatage}.sarif"
+        chemins["sarif"].write_text(construire_sarif(cfg, trouvailles), encoding="utf-8")
+    return chemins
 
 
 def resume_terminal(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> str:

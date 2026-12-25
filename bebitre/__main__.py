@@ -89,6 +89,12 @@ def _parser() -> argparse.ArgumentParser:
                         "llama.cpp : http://127.0.0.1:8080).")
     p.add_argument("--ia-delai", type=float, default=60.0,
                    help="Secondes maximum pour UN avis de l'IA (défaut 60).")
+    p.add_argument("--ia-contexte", type=int, default=12288,
+                   help="Jetons de contexte demandés à Ollama à chaque requête (défaut 12288).")
+    p.add_argument("--ia-sans-memoire", action="store_true",
+                   help="Repose toutes les questions, même celles déjà gardées dans .bebitre/avis_ia.json.")
+    p.add_argument("--sarif", action="store_true",
+                   help="Écrit aussi le rapport au format SARIF 2.1.0 (lisible par GitHub, VS Code…).")
     p.add_argument("--silencieux", action="store_true",
                    help="N'affiche pas le fichier en cours.")
     p.add_argument("--graine", type=int, default=1994,
@@ -315,8 +321,9 @@ def main(argv: list[str] | None = None) -> int:
         parallele=args.parallele,
         graine=args.graine,
         dossier_rapports=Path(args.rapports) if args.rapports else None,
-        sans_carte=args.sans_carte,
+        sans_carte=args.sans_carte, sarif=args.sarif,
         ia=args.ia, ia_adresse=args.ia_adresse, ia_delai=args.ia_delai,
+        ia_contexte=args.ia_contexte, ia_sans_memoire=args.ia_sans_memoire,
         sur_fichier=progression,
     )
     if cfg.ia:
@@ -371,6 +378,8 @@ def main(argv: list[str] | None = None) -> int:
     if chemins:
         print(f"📄  Rapport complet : {chemins['markdown']}")
         print(f"📄  Version JSON    : {chemins['json']}")
+        if chemins.get("sarif"):
+            print(f"📄  Version SARIF   : {chemins['sarif']}")
 
     # Bilan de fiabilité — on refuse le faux calme.
     if not resultat.fiable:

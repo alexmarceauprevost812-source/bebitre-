@@ -56,11 +56,30 @@ class Cas:
     preuves: list = field(default_factory=list)     # lignes de preuve (examen : acceptées)
     raison: str = ""
     source: str = ""
+    aussi: list = field(default_factory=list)       # examen : autres réponses acceptées
+    piege: bool = False                             # examen : y répondre « fausse » est une faute grave
+
+    @property
+    def decalage(self) -> int:
+        """Les numéros de ligne montrés au modèle ne partent jamais de 1 : chaque
+        cas a son propre décalage (toujours le même pour un même fichier). Un
+        modèle qui recopie « ligne 1 » d'une leçon ne tombe ainsi sur rien."""
+        return 20 + int(hashlib.sha256(self.nom.encode("utf-8")).hexdigest(), 16) % 380
+
+    @property
+    def ligne_montree(self) -> int:
+        return self.ligne + self.decalage
+
+    @property
+    def preuves_montrees(self) -> list:
+        return [p + self.decalage for p in self.preuves]
 
     def corrige(self) -> str:
         """La bonne réponse, au format demandé au modèle."""
-        return json.dumps({"avis": self.reponse, "ligne_preuve": self.preuves[0] if self.preuves else None,
-                           "raison": self.raison}, ensure_ascii=False)
+        preuves = self.preuves_montrees
+        raison = re.sub(r"\bligne (\d+)\b", lambda m: f"ligne {int(m.group(1)) + self.decalage}", self.raison)
+        return json.dumps({"avis": self.reponse, "ligne_preuve": preuves[0] if preuves else None,
+                           "raison": raison}, ensure_ascii=False)
 
 
 def lire_cas(chemin: Path) -> Cas:
@@ -80,6 +99,8 @@ def lire_cas(chemin: Path) -> Cas:
     except ValueError:
         raise ValueError("« ligne » n'est pas un numéro") from None
     cas.preuves = [int(n) for n in re.findall(r"\d+", champs.get("ligne_preuve", ""))]
+    cas.aussi = [r for r in REPONSES if r in champs.get("aussi", "").lower() and r != cas.reponse]
+    cas.piege = champs.get("piege", "").strip().lower() in ("oui", "vrai", "1")
     nb = cas.code.count("\n")
     if cas.reponse not in REPONSES:
         raise ValueError(f"réponse « {cas.reponse} » inconnue (vraie, fausse, je ne sais pas)")
@@ -109,10 +130,22 @@ class Ecole:
         (la question, exactement comme une vraie, et sa réponse corrigée)."""
         from . import ia
         avant = [{"role": "system", "content": self.role}] if self.role.strip() else []
-        for lecon in self.lecons:
+        for lecon in self.en_ordre():
             avant.append({"role": "user", "content": question_du_cas(lecon)[0]})
             avant.append({"role": "assistant", "content": lecon.corrige()})
         return avant
+
+    def en_ordre(self) -> list:
+        """Les leçons, entrelacées par réponse (fausse, vraie, je ne sais pas, fausse…).
+        L'ordre des exemples pèse lourd sur un modèle : jamais trois fois la même
+        réponse de suite, et jamais toujours la même à la fin."""
+        files = {r: [l for l in self.lecons if l.reponse == r] for r in ("fausse", "vraie", "je ne sais pas")}
+        ordre = []
+        while any(files.values()):
+            for reponse in ("fausse", "vraie", "je ne sais pas"):
+                if files[reponse]:
+                    ordre.append(files[reponse].pop(0))
+        return ordre
 
     def sources(self) -> set:
         """(fichier, ligne) des alertes de LexCore qui servent de leçon."""
@@ -127,8 +160,9 @@ class Ecole:
 def question_du_cas(cas: Cas):
     """(texte de la question, extrait) — bâtie comme pour une vraie alerte."""
     from . import ia
-    extrait = ia.extraire(cas.code, cas.ext, cas.ligne, cas.fichier)
-    return ia.question(cas.motif, cas.fichier, cas.ligne, cas.dit, extrait,
+    code = "\n" * cas.decalage + cas.code          # mêmes lignes, numéros décalés
+    extrait = ia.extraire(code, cas.ext, cas.ligne_montree, cas.fichier)
+    return ia.question(cas.motif, cas.fichier, cas.ligne_montree, cas.dit, extrait,
                        ["pas de carte pour ce projet"]), extrait
 
 
@@ -184,11 +218,13 @@ def corriger(cas: Cas, avis) -> tuple[int, bool, str]:
     était attendu : le modèle ne l'a pas vraiment dit."""
     if avis.rejete:
         return 0, False, f"réponse rejetée ({avis.rejete})"
-    if cas.reponse == "vraie" and avis.avis == "fausse":
+    if avis.avis == "fausse" and cas.reponse == "vraie":
         return 0, True, "FAUTE GRAVE : un vrai défaut jugé « fausse »"
-    if avis.avis != cas.reponse:
+    if avis.avis == "fausse" and cas.piege:
+        return 0, True, "FAUTE GRAVE : « fausse » sur la foi d'une fonction dont le code n'est pas montré"
+    if avis.avis != cas.reponse and avis.avis not in cas.aussi:
         return 0, False, f"attendu « {cas.reponse} », répondu « {avis.avis} »"
-    if cas.reponse == "fausse" and avis.ligne_preuve not in cas.preuves:
+    if avis.avis == "fausse" and avis.ligne_preuve not in cas.preuves_montrees:
         return 0, False, f"« fausse », mais la ligne de preuve {avis.ligne_preuve} n'est pas la bonne"
     return 1, False, "bon"
 
@@ -201,11 +237,11 @@ def passer_examen(serveur, ecole: Ecole, progres=None) -> dict:
         if progres:
             progres(f"IA locale : examen, {cas.nom}")
         texte, extrait = question_du_cas(cas)
-        avis = ia.verifier(serveur.demander(texte), extrait)
+        avis = ia.avis_de(serveur, texte, extrait, memoire=False)     # un examen se passe pour vrai
         point, grave, commentaire = corriger(cas, avis)
         note += point
         graves += grave
-        detail.append({"cas": cas.nom, "attendu": cas.reponse,
+        detail.append({"cas": cas.nom, "attendu": cas.reponse + ("".join(f" ou {a}" for a in cas.aussi)),
                        "repondu": avis.avis + (" (rejetée)" if avis.rejete else ""),
                        "point": point, "commentaire": commentaire})
     sur = len(ecole.examen)
@@ -251,9 +287,23 @@ def garder_note(dossier_bebitre: Path, resultat: dict) -> bool:
         return False
 
 
+def wilson(reussis: int, total: int) -> tuple[int, int]:
+    """Où se trouve VRAIMENT le taux de réussite, en pourcentage (intervalle de
+    Wilson à 95 %). Avec peu de cas, la fourchette est large : 9 sur 10, c'est
+    « entre 60 % et 98 % », pas « 90 % »."""
+    if total <= 0:
+        return 0, 100
+    z, p = 1.96, reussis / total
+    centre = (p + z * z / (2 * total)) / (1 + z * z / total)
+    marge = z * ((p * (1 - p) / total + z * z / (4 * total * total)) ** 0.5) / (1 + z * z / total)
+    return max(0, int((centre - marge) * 100 + 0.5)), min(100, int((centre + marge) * 100 + 0.5))
+
+
 def phrase_de_note(r: dict) -> str:
     seuil = f"note de passage : {int(NOTE_DE_PASSAGE * 100)} %, aucune faute grave"
-    texte = f"{r['note']}/{r['sur']} à l'examen de l'école ({seuil})"
+    bas, haut = wilson(r["note"], r["sur"])
+    texte = (f"{r['note']}/{r['sur']} à l'examen de l'école — avec {r['sur']} cas, sa vraie réussite est "
+             f"quelque part entre {bas} % et {haut} % ({seuil})")
     if r.get("graves"):
         texte += f" — {r['graves']} FAUTE(S) GRAVE(S) : un vrai défaut jugé « fausse »"
     return texte
