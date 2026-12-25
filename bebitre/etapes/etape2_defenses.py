@@ -244,11 +244,31 @@ FORME_SQL = re.compile(
 ASSEMBLAGE_SQL = re.compile(
     r"""(['"]\s*\+|\+\s*['"]|['"]\s*%\s*[\w(]|\.format\s*\(|\bf['"][^'"]*\{|\$\{?\w)"""
 )
+_APRES_TEXTE = re.compile(r"\s*(?:\+|%\s*[\w(]|\.format\s*\(|\.\s*\$)")
 
 
 def est_sql_assemble(ligne: str) -> bool:
-    """Vrai seulement si la ligne a une vraie forme SQL ET un assemblage."""
-    return bool(FORME_SQL.search(ligne) and ASSEMBLAGE_SQL.search(ligne))
+    """Vrai seulement si la ligne a une vraie forme SQL ET un assemblage qui
+    touche CE texte-là : une valeur glissée dedans (${id}, $id, #{id}, f"…{id}")
+    ou collée juste après (" + id, " % id, ".format(id), " . $id).
+    Une variable ailleurs sur la ligne ne compte pas (en PHP, tout a un $)."""
+    m = FORME_SQL.search(ligne)
+    if not m:
+        return False
+    # Le texte entre guillemets qui contient la requête.
+    debut = max(ligne.rfind(q, 0, m.start()) for q in "\"'`")
+    if debut == -1:
+        return bool(ASSEMBLAGE_SQL.search(ligne))
+    guillemet = ligne[debut]
+    fin = ligne.find(guillemet, m.end())
+    if fin == -1:
+        fin = len(ligne)
+    dedans, avant, apres = ligne[debut + 1:fin], ligne[max(0, debut - 2):debut], ligne[fin + 1:]
+    if re.search(r"\$\{?\w|#\{", dedans):
+        return True
+    if "{" in dedans and (avant[-1:].lower() == "f" or avant[-1:] == "$" or avant[-2:].lower() in ("rf", "fr")):
+        return True
+    return bool(_APRES_TEXTE.match(apres))
 
 
 DESC_SQL = "Une requête SQL assemblée en collant des variables : risque d'injection SQL."
@@ -263,23 +283,13 @@ REP_SQL = ("Utilise des requêtes paramétrées (placeholders ?, %s, $1 passés 
 JS = {".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs"}
 WEB = JS | {".html", ".htm", ".vue", ".svelte"}
 
-# (Le JavaScript et le shell sont maintenant lus par bebitre/etapes/lecture_motifs.py.)
-MOTIFS_TEXTE: list[tuple[str, re.Pattern, str, str, str, set]] = [
-    ("Exécution dynamique (eval)",
-     re.compile(r"\beval\s*\("), GRAVITE_HAUTE,
-     "eval() exécute du texte comme du code. Dangereux avec une entrée extérieure.",
-     "Évite eval(). Utilise un vrai parseur ou une vraie logique.",
-     {".php", ".rb"}),
-    ("Écoute sur toutes les interfaces",
-     re.compile(r"['\"]0\.0\.0\.0['\"]"), GRAVITE_BASSE,
-     "Le service écoute sur toutes les interfaces réseau (accessible de l'extérieur).",
-     "Si c'est local, écoute sur 127.0.0.1. Sinon, protège l'accès (pare-feu, auth).",
-     {".rb", ".php"}),
-]
+# (Tous les motifs par langage sont dans bebitre/etapes/lecture_motifs.py.
+#  Il ne reste ici que le SQL assemblé, commun à plusieurs langages.)
+MOTIFS_TEXTE: list[tuple[str, re.Pattern, str, str, str, set]] = []
 
 # Langages où on cherche du SQL assemblé (en plus du Python).
 EXT_SQL = JS | {".php", ".rb", ".go", ".java", ".kt", ".sh", ".bash", ".cs"}
-EXT_MOTIFS = set().union(*(m[5] for m in MOTIFS_TEXTE)) | EXT_SQL
+EXT_MOTIFS = set(EXT_SQL)
 
 
 def _analyser_texte(contenu: str, fichier_rel: str, ext: str) -> list[Trouvaille]:

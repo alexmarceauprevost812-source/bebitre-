@@ -682,6 +682,96 @@ fn f(entree: &str, octets: &[u8]) {
                      "variable globale modifiable (static mut)"], propre)
 
 
+def test_langage_php():
+    piege = """<?php
+eval($_POST['code']);
+system("ping " . $hote);
+include $_GET['page'] . ".php";
+$o = unserialize($_COOKIE['etat']);
+$r = mysqli_query($db, "SELECT * FROM u WHERE id = " . $_GET['id']);
+echo "Bonjour " . $_GET['nom'];
+extract($_POST);
+$h = md5($password);
+"""
+    propre = """<?php
+// eval($_POST['code']) dans un commentaire : ignoré
+# system("ping " . $hote) aussi
+system("ping " . escapeshellarg($hote));
+include "pages/accueil.php";
+$o = json_decode($_COOKIE['etat'], true);
+$s = $pdo->prepare("SELECT * FROM u WHERE id = ?"); $s->execute([$_GET['id']]);
+echo "Bonjour " . htmlspecialchars($_GET['nom'], ENT_QUOTES, 'UTF-8');
+$h = password_hash($password, PASSWORD_DEFAULT);
+$empreinte = md5($contenu_du_fichier);
+"""
+    epreuve_langage("PHP", "index.php", piege,
+                    ["eval sur une variable", "commande système avec une variable",
+                     "fichier inclus d'après une entrée de l'utilisateur",
+                     "unserialize sur une entrée de l'utilisateur",
+                     "requête SQL avec une entrée de l'utilisateur",
+                     "entrée de l'utilisateur affichée sans nettoyage (XSS)",
+                     "extract() sur une entrée de l'utilisateur",
+                     "mot de passe haché avec md5 / sha1"], propre)
+
+
+def test_langage_ruby():
+    piege = """def f(params, nom)
+  eval("resultat = #{params[:calcul]}")
+  system("convert #{nom} sortie.png")
+  objet = Marshal.load(donnees)
+  conf = YAML.load(texte)
+  modele = params[:type].constantize
+  http.verify_mode = OpenSSL::SSL::VERIFY_NONE
+  fichier = open(params[:chemin])
+end
+"""
+    propre = """# eval("#{x}") dans un commentaire : ignoré
+def f(params, nom)
+  system("convert", nom, "sortie.png")
+  conf = YAML.safe_load(texte)
+  donnees = JSON.parse(texte)
+  http.verify_mode = OpenSSL::SSL::VERIFY_PEER
+  fichier = File.open(chemin_verifie)
+  puts "bonjour #{nom}"
+end
+"""
+    epreuve_langage("Ruby", "app.rb", piege,
+                    ["eval sur une valeur construite", "commande système avec une valeur collée",
+                     "désérialisation dangereuse (Marshal.load / YAML.load)",
+                     "méthode ou classe choisie par l'utilisateur", "vérification TLS désactivée",
+                     "open() sur une valeur de l'utilisateur"], propre)
+
+
+def test_langage_csharp():
+    piege = """class A {
+  void F(string entree, string id) {
+    var f = new BinaryFormatter();
+    ServicePointManager.ServerCertificateValidationCallback += (s, c, ch, e) => true;
+    Process.Start("cmd.exe", "/c ping " + entree);
+    var cmd = new SqlCommand("SELECT * FROM u WHERE id = " + id, conn);
+    var h = MD5.Create();
+    unsafe { byte* p = stackalloc byte[16]; }
+  }
+}
+"""
+    propre = """class A {
+  // new BinaryFormatter() dans un commentaire : ignoré
+  void F(string entree, string id) {
+    var o = JsonSerializer.Deserialize<Etat>(texte);
+    Process.Start("notepad.exe");
+    var cmd = new SqlCommand("SELECT * FROM u WHERE id = @id", conn);
+    cmd.Parameters.AddWithValue("@id", id);
+    var h = SHA256.Create();
+  }
+}
+"""
+    epreuve_langage("C#", "A.cs", piege,
+                    ["désérialisation dangereuse (BinaryFormatter et semblables)",
+                     "certificats jamais vérifiés", "commande construite (Process.Start)",
+                     "requête SQL construite (SqlCommand)", "hachage faible (MD5 / SHA-1)",
+                     "code unsafe (à relire en premier)"], propre)
+
+
 def test_script_sans_extension():
     """Un script sans extension est reconnu par sa première ligne (#!)."""
     def trouve():

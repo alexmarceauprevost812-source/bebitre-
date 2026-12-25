@@ -423,8 +423,143 @@ RUST = Langage(
     ])
 
 
+# ─────────────────────────────────── PHP ─────────────────────────────────────
+_PHP_ENTREE = r"\$_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER)\b"
+
+PHP = Langage(
+    nom="PHP", extensions={".php", ".phtml"}, commentaires="php", shebangs=("php",),
+    motifs=[
+        Motif("eval sur une variable", R(r"(?<![\w>])(?:eval|assert)\s*\([^)\n]*\$\w"), GRAVITE_HAUTE,
+              "Du texte est exécuté comme du code PHP. Avec une variable venue de l'extérieur, "
+              "on peut faire exécuter n'importe quoi sur le serveur.",
+              "Enlève eval ; utilise une vraie logique ou un format de données (JSON)."),
+        Motif("commande système avec une variable",
+              R(r"(?<![\w>])(?:system|exec|shell_exec|passthru|popen|proc_open)\s*\([^)\n]*\$\w|`[^`\n]*\$\w[^`\n]*`"),
+              GRAVITE_HAUTE,
+              "Une commande système contient une variable. Si elle vient de l'extérieur, c'est "
+              "une injection de commande.",
+              "Passe chaque valeur dans escapeshellarg(), ou évite le shell.",
+              sauf=R(r"escapeshell(?:arg|cmd)\s*\(")),
+        Motif("fichier inclus d'après une entrée de l'utilisateur",
+              R(r"\b(?:include|require)(?:_once)?\b[^;\n]*" + _PHP_ENTREE), GRAVITE_HAUTE,
+              "Le fichier à inclure dépend de ce que l'utilisateur envoie : il peut faire "
+              "charger (et exécuter) un autre fichier.",
+              "Choisis le fichier dans une liste fixe de noms permis."),
+        Motif("unserialize sur une entrée de l'utilisateur",
+              R(r"\bunserialize\s*\([^)\n]*" + _PHP_ENTREE), GRAVITE_HAUTE,
+              "unserialize() peut recréer des objets et déclencher du code. Jamais sur une "
+              "donnée envoyée par l'utilisateur.",
+              "Utilise json_decode() pour ce qui vient de l'extérieur."),
+        Motif("requête SQL avec une entrée de l'utilisateur",
+              R(r"(?:\bmysqli?_query|->(?:query|exec))\s*\([^;\n]*" + _PHP_ENTREE), GRAVITE_HAUTE,
+              "Une entrée de l'utilisateur est collée dans une requête SQL : injection SQL.",
+              "Utilise des requêtes préparées (PDO::prepare + execute)."),
+        Motif("entrée de l'utilisateur affichée sans nettoyage (XSS)",
+              R(r"\b(?:echo|print)\b[^;\n]*" + _PHP_ENTREE + r"|<\?=\s*" + _PHP_ENTREE), GRAVITE_MOYENNE,
+              "Une valeur envoyée par l'utilisateur est réaffichée telle quelle : on peut "
+              "injecter du HTML et du JavaScript dans la page.",
+              "Passe la valeur dans htmlspecialchars($v, ENT_QUOTES, 'UTF-8').",
+              sauf=R(r"htmlspecialchars|htmlentities|intval|\(int\)|strip_tags|urlencode")),
+        Motif("extract() sur une entrée de l'utilisateur",
+              R(r"\bextract\s*\(\s*" + _PHP_ENTREE), GRAVITE_MOYENNE,
+              "extract() crée des variables à partir de ce que l'utilisateur envoie : il peut "
+              "écraser des variables du programme.",
+              "Lis chaque champ attendu un par un."),
+        Motif("mot de passe haché avec md5 / sha1",
+              R(r"\b(?:md5|sha1)\s*\([^)\n]*(?:pass|pwd|mdp|mot_?de_?passe)", I), GRAVITE_MOYENNE,
+              "md5 et sha1 sont beaucoup trop rapides à casser pour des mots de passe.",
+              "Utilise password_hash() et password_verify()."),
+    ])
+
+
+# ─────────────────────────────────── RUBY ────────────────────────────────────
+RUBY = Langage(
+    nom="Ruby", extensions={".rb", ".rake"}, commentaires="diese", shebangs=("ruby",),
+    motifs=[
+        Motif("eval sur une valeur construite",
+              R(r"(?<![.\w])(?:eval|instance_eval|class_eval)\b[^\n]*(?:params\[|#\{)"), GRAVITE_HAUTE,
+              "Du texte construit avec une valeur est exécuté comme du code Ruby.",
+              "Enlève eval ; utilise send avec une liste fixe de méthodes permises."),
+        Motif("commande système avec une valeur collée",
+              R(r"(?<![.\w])(?:system|exec|spawn)\s*\(?\s*\"[^\"\n]*#\{|`[^`\n]*#\{[^`\n]*`|%x[\(\[\{<][^\n]*#\{"),
+              GRAVITE_HAUTE,
+              "Une valeur est collée dans une commande passée au shell : risque d'injection.",
+              "Passe les arguments séparément : system('prog', valeur)."),
+        Motif("vérification TLS désactivée",
+              R(r"VERIFY_NONE\b|verify_ssl\s*[:=]>?\s*false|ssl_verify\w*\s*[:=]>?\s*false"), GRAVITE_HAUTE,
+              "La connexion ne vérifie plus le certificat du serveur.",
+              "Garde VERIFY_PEER ; fournis le certificat racine si c'est un serveur maison."),
+        Motif("désérialisation dangereuse (Marshal.load / YAML.load)",
+              R(r"\bMarshal\.load\b|\bYAML\.load\s*\("), GRAVITE_MOYENNE,
+              "Marshal.load et YAML.load peuvent recréer n'importe quel objet et déclencher du code.",
+              "Utilise YAML.safe_load ou JSON.parse pour ce qui vient de l'extérieur."),
+        Motif("méthode ou classe choisie par l'utilisateur",
+              R(r"\.(?:send|public_send|constantize)\b[^\n]*params\[|params\[[^\]\n]*\][^\n]*\.constantize\b"),
+              GRAVITE_MOYENNE,
+              "Le nom de la méthode ou de la classe vient de l'utilisateur : il peut appeler "
+              "autre chose que prévu.",
+              "Vérifie le nom dans une liste fixe avant de l'utiliser."),
+        Motif("open() sur une valeur de l'utilisateur",
+              R(r"(?<![.\w])open\s*\(\s*params\["), GRAVITE_MOYENNE,
+              "Kernel#open exécute une commande si le nom commence par « | ».",
+              "Utilise File.open, et vérifie le chemin."),
+    ])
+
+
+# ──────────────────────────────────── C# ─────────────────────────────────────
+CSHARP = Langage(
+    nom="C#", extensions={".cs"}, commentaires="c",
+    motifs=[
+        Motif("désérialisation dangereuse (BinaryFormatter et semblables)",
+              R(r"\b(?:BinaryFormatter|NetDataContractSerializer|LosFormatter|SoapFormatter|ObjectStateFormatter)\b"),
+              GRAVITE_HAUTE,
+              "Ces sérialiseurs peuvent exécuter du code en relisant des données. Microsoft "
+              "les déconseille pour toute donnée non sûre.",
+              "Utilise System.Text.Json (ou un format simple) pour ce qui vient de l'extérieur.",
+              regrouper=True),
+        Motif("certificats jamais vérifiés",
+              R(r"ServerCertificate(?:Custom)?ValidationCallback\s*\+?=[^;\n]*(?:=>\s*true|\{\s*return\s+true)"
+                r"|DangerousAcceptAnyServerCertificateValidator"),
+              GRAVITE_HAUTE,
+              "L'application accepte n'importe quel certificat : on peut écouter ou modifier le trafic.",
+              "Enlève ce contournement ; installe le certificat racine si c'est un serveur maison."),
+        Motif("commande construite (Process.Start)",
+              R(r"Process\.Start\s*\([^)\n]*(?:\+|\$\")"), GRAVITE_HAUTE,
+              "Une commande est fabriquée en collant du texte. Si une partie vient de "
+              "l'extérieur, on peut y glisser d'autres commandes.",
+              "Utilise ProcessStartInfo avec ArgumentList, et UseShellExecute = false."),
+        Motif("requête SQL construite (SqlCommand)",
+              R(r"new\s+\w*Command\s*\(\s*(?:\$\"|\"[^\"\n]*\"\s*\+)"), GRAVITE_HAUTE,
+              "Une requête SQL est fabriquée en y collant des valeurs : injection SQL.",
+              "Utilise des paramètres : cmd.Parameters.AddWithValue(\"@id\", id)."),
+        Motif("hachage faible (MD5 / SHA-1)",
+              R(r"\b(?:MD5|SHA1)(?:CryptoServiceProvider|Managed)?\.(?:Create|HashData)\s*\(|new\s+(?:MD5|SHA1)(?:CryptoServiceProvider|Managed)\b"),
+              GRAVITE_MOYENNE,
+              "MD5 et SHA-1 sont cassés pour la sécurité (surtout pour des mots de passe).",
+              "SHA256 pour une empreinte ; Rfc2898DeriveBytes (PBKDF2) ou Argon2 pour des mots de passe.",
+              regrouper=True),
+        Motif("code unsafe (à relire en premier)", R(r"\bunsafe\s*(?:\{|\w+\s)|\bstackalloc\b"), GRAVITE_BASSE,
+              "Dans du code unsafe, le langage ne vérifie plus les bornes de la mémoire.",
+              "Garde ces blocs petits et vérifie les tailles à la main (ou utilise Span<T>).",
+              regrouper=True),
+    ])
+
+
 # Tous les langages lus par motifs, dans l'ordre d'affichage du README.
-LANGAGES: list[Langage] = [ASSEMBLEUR, POWERSHELL, SHELL, JAVASCRIPT, JAVA, ANDROID, GO, RUST]
+LANGAGES: list[Langage] = [ASSEMBLEUR, SHELL, POWERSHELL, JAVASCRIPT, JAVA, ANDROID, GO, RUST,
+                           PHP, RUBY, CSHARP]
+
+
+def tableau_langages() -> list[tuple[str, str, str]]:
+    """La liste EXACTE de ce que l'étape 2 sait lire : (langage, fichiers, profondeur).
+    C'est la source de vérité pour le README (un essai vérifie qu'ils concordent)."""
+    lignes = [("Python", ".py", "en profondeur"),
+              ("C / C++", ".c .h .cc .cpp .cxx .hpp .hh", "par motifs")]
+    for langage in LANGAGES:
+        fichiers = " ".join(sorted(langage.extensions)) or " ".join(langage.noms)
+        lignes.append((langage.nom, fichiers, "par motifs"))
+    return lignes
+
 
 
 # ───────────────────────────── le moteur commun ──────────────────────────────
@@ -437,7 +572,7 @@ _BLOCS = {
 }
 _FIN_DE_LIGNE = {
     "c": re.compile(r"(?<![:\"'\\])//.*"),
-    "diese": re.compile(r"(?:^|(?<=\s))#.*"),
+    "diese": re.compile(r"(?:^|(?<=\s))#(?!\{).*"),      # pas « #{…} » (Ruby)
     "php": re.compile(r"(?<![:\"'\\])//.*|(?:^|(?<=\s))#(?!\[).*"),
     "powershell": re.compile(r"(?:^|(?<=\s))#.*"),
     # asm : « # texte » (GAS), « ; texte » (NASM), « // texte ». Pas « #1 » (immédiat ARM).
