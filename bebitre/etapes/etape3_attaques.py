@@ -18,6 +18,7 @@ Tout tourne sur une COPIE (bac à sable), jamais sur l'original.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -81,12 +82,22 @@ def _run(cfg, fichier, bac, battement, f_res, mode, budget, travail=None) -> boo
     })
     if _ARRET.is_set():
         return False
+    # Environnement jetable : la maison et les dossiers temporaires du code
+    # attaqué pointent dans le bac à sable ; aucun mandataire réseau utilisable.
+    env = dict(os.environ)
+    if travail:
+        t = str(travail)
+        for var in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMPDIR", "TEMP", "TMP",
+                    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+            env[var] = t
+    for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        env[var] = "http://127.0.0.1:9"
     try:
         p = subprocess.Popen(
             [sys.executable, "-I", str(_WORKER),
              f_res, str(fichier), str(bac), config_json, battement, mode],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            cwd=str(travail) if travail else None,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env=env,
         )
     except OSError:
         return False
@@ -280,6 +291,8 @@ def _trouvaille_depuis(d: dict, rel: str):
             description=detail,
             reparation="Mets une limite de taille sur l'entrée et évite les algos qui explosent.",
             preuve=f"temps selon la taille: {dm}")
+    if genre == "temoin":
+        return _trouvaille_temoin(d, rel)
     if genre == "non_testable":
         return Trouvaille(
             etape="attaques", categorie=f"Non testé : {rel}", gravite=GRAVITE_INFO, fichier=rel,
@@ -288,6 +301,70 @@ def _trouvaille_depuis(d: dict, rel: str):
             reparation="Installe les dépendances du projet avant de relancer.",
             preuve=detail)
     return None
+
+
+def _trouvaille_temoin(d: dict, rel: str) -> Trouvaille:
+    """Un garde-fou a noté ce que le code AURAIT fait. Rien n'a été exécuté."""
+    fonction = d.get("fonction", "?")
+    genre, api = d.get("genre", ""), d.get("api", "")
+    detail, entree = d.get("detail", ""), d.get("entree", "")
+    teinte, ligne = bool(d.get("teinte")), d.get("ligne")
+    ou = f"{fonction}()" if fonction != "(chargement)" else "au chargement du fichier"
+    rien = " Rien n'a été exécuté : Bébitre a neutralisé l'action."
+
+    if genre == "commande":
+        shell = ("os.system" in api) or ("os.popen" in api) or ("shell=True" in api)
+        if teinte and shell:
+            return Trouvaille(
+                etape="attaques", categorie=f"Injection de commande PROUVÉE : {fonction}()",
+                gravite=GRAVITE_HAUTE, fichier=rel, ligne=ligne,
+                description=("L'entrée envoyée par l'araignée s'est retrouvée telle quelle dans "
+                            "une commande passée au shell. Sur un vrai système, quelqu'un "
+                            "pourrait faire lancer la commande de son choix." + rien),
+                reparation=("Ne construis jamais une commande en collant du texte. Passe une "
+                            "LISTE d'arguments à subprocess.run([...]) sans shell=True, et "
+                            "valide l'entrée (liste de valeurs permises)."),
+                preuve=f"entrée envoyée : {entree}\ncommande qui aurait été lancée ({api}) : {detail}")
+        if teinte:
+            return Trouvaille(
+                etape="attaques", categorie=f"Argument de commande contrôlé : {fonction}()",
+                gravite=GRAVITE_MOYENNE, fichier=rel, ligne=ligne,
+                description=("L'entrée envoyée par l'araignée se retrouve dans les arguments "
+                            "d'une commande. Sans shell c'est moins grave, mais l'argument "
+                            "peut changer ce que fait la commande (options, chemins)." + rien),
+                reparation="Valide l'entrée et mets « -- » avant les arguments venus de l'extérieur.",
+                preuve=f"entrée envoyée : {entree}\ncommande qui aurait été lancée ({api}) : {detail}")
+        return Trouvaille(
+            etape="attaques", categorie=f"Commande système lancée : {ou}",
+            gravite=GRAVITE_INFO, fichier=rel, ligne=ligne,
+            description="Ce code lance une commande système." + rien,
+            preuve=f"commande ({api}) : {detail}")
+    if genre == "reseau":
+        return Trouvaille(
+            etape="attaques",
+            categorie=(f"Destination réseau contrôlée : {fonction}()" if teinte
+                       else f"Accès réseau tenté : {ou}"),
+            gravite=GRAVITE_MOYENNE if teinte else GRAVITE_INFO, fichier=rel, ligne=ligne,
+            description=(("L'entrée envoyée par l'araignée décide où le code se connecte. "
+                          "Quelqu'un pourrait le faire parler à la machine de son choix."
+                          if teinte else "Ce code essaie d'aller sur le réseau.")
+                         + " Le réseau est bloqué pendant les attaques."),
+            reparation=("Valide la destination (liste d'hôtes permis)." if teinte else ""),
+            preuve=f"{api} : {detail}" + (f"\nentrée envoyée : {entree}" if teinte else ""))
+    # genre == "fichier"
+    return Trouvaille(
+        etape="attaques",
+        categorie=(f"Chemin de fichier contrôlé (hors du projet) : {fonction}()" if teinte
+                   else f"Écriture hors du projet tentée : {ou}"),
+        gravite=GRAVITE_HAUTE if teinte else GRAVITE_INFO, fichier=rel, ligne=ligne,
+        description=(("L'entrée envoyée par l'araignée a fait viser un fichier EN DEHORS du "
+                      "projet (écriture ou effacement). Quelqu'un pourrait écraser ou effacer "
+                      "des fichiers ailleurs sur la machine."
+                      if teinte else "Ce code écrit ou efface en dehors du dossier du projet.")
+                     + " Bébitre a refusé l'action."),
+        reparation=("Ramène le chemin à un dossier permis (os.path.realpath puis vérifie qu'il "
+                    "reste dedans) et refuse « .. » et les chemins absolus." if teinte else ""),
+        preuve=f"{api} : {detail}" + (f"\nentrée envoyée : {entree}" if teinte else ""))
 
 
 def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
@@ -332,6 +409,7 @@ def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
         actives = ["coupure du sous-processus par le parent (toutes plateformes)"]
         actives.append("limite mémoire : " + ("oui" if limites.get("resource") else "non (Windows)"))
         actives.append("alarme par appel : " + ("oui" if limites.get("alarm") else "non (Windows)"))
+        actives.extend(limites.get("garde_fous", ["⚠️ garde-fous : état inconnu"]))
         trouvailles.append(Trouvaille(
             etape="attaques", categorie="Limites actives pendant les attaques",
             gravite=GRAVITE_INFO,

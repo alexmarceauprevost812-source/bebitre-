@@ -105,11 +105,38 @@ Ces règles sont codées dans Bébitre, pas juste écrites ici :
   maison au complet. Il reste dans la racine que tu lui donnes.
 - **Trouver pour réparer.** Il repère et explique les failles ; il ne fabrique
   pas d'attaque prête à réutiliser contre d'autres.
-- **Bac à sable obligatoire.** L'étape 3 exécute le code du projet : elle le
-  fait toujours sur une **copie** jetable, jamais sur ton vrai projet.
+- **Pas de faux calme.** Le rapport dit toujours ce qui a été lu et ce qui ne
+  l'a pas été. « Aucune faille » n'est jamais affiché comme un feu vert si du
+  code a été sauté, si l'audit a été arrêté, ou si une étape a planté.
 
-⚠️ L'étape 3 **exécute** le code du projet. Ne la lance que sur **tes** projets,
-dans un environnement que tu peux jeter.
+### Le bac à sable de l'étape 3
+
+L'étape 3 **exécute** le code du projet avec des entrées au hasard. Pour que ça
+ne fasse pas de dégâts, le code attaqué tourne :
+
+- sur une **copie** jetable du projet, jamais sur l'original ;
+- avec les **commandes neutralisées** : `os.system`, `subprocess`, `os.popen`,
+  `os.exec*`… ne lancent rien. Un témoin note la commande qui *aurait* été
+  lancée (c'est ce qui permet de **prouver** une injection sans rien exécuter) ;
+- **sans réseau** : connexions, écoute et résolution de noms refusées ;
+- **sans écriture ni effacement hors du bac** : refusé et noté ;
+- avec une maison et des dossiers temporaires qui pointent dans le bac ;
+- dans des sous-processus coupés par le parent s'ils dépassent le délai.
+
+### Limites honnêtes — ce n'est PAS étanche
+
+- Les garde-fous sont posés **au niveau de Python**. Du code natif (extension
+  C, `ctypes`) ou du code écrit exprès pour les contourner peut passer à travers.
+- Les **lectures** de fichiers ne sont pas bloquées.
+- Sous Windows, la limite de mémoire n'existe pas (le rapport le dit) ; seule
+  la coupure par le temps protège.
+- Le fuzzing ne couvre que les **fonctions Python** au niveau du module (pas
+  encore les classes, ni le C).
+
+Donc : lance l'étape 3 sur **tes** projets. Pour du code auquel tu ne fais pas
+confiance, il faut un vrai isolement (conteneur ou machine virtuelle jetable) —
+Bébitre ne le remplace pas. Les étapes 1 et 2 (`--sans-attaque`) n'exécutent
+jamais rien et sont sûres partout.
 
 ---
 

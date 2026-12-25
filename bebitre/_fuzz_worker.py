@@ -35,6 +35,10 @@ import time
 import traceback
 
 
+# Le vrai open(), gardé AVANT la pose des garde-fous : le travailleur écrit ses
+# résultats et son battement de cœur hors du bac à sable, et il en a le droit.
+OPEN_VRAI = open
+
 A_ALARME = hasattr(signal, "SIGALRM") and not os.environ.get("BEBITRE_SANS_ALARME")
 try:
     import resource as _resource
@@ -136,6 +140,10 @@ ERREURS_CRASH = (
 
 
 def classer(exc: BaseException):
+    # Un garde-fou de Bébitre a dit non, le code a demandé à sortir, ou il
+    # attendait une saisie au clavier : ce ne sont pas des plantages.
+    if type(exc).__name__ == "BloqueParBebitre" or isinstance(exc, (SystemExit, EOFError)):
+        return None
     if isinstance(exc, ERREURS_CRASH):
         return ("crash", f"{type(exc).__name__}: {exc}")
     if isinstance(exc, ERREURS_CONTROLEES):
@@ -252,25 +260,63 @@ def main() -> int:
         signal.signal(signal.SIGALRM, _sur_alarme)
 
     poser_limites()
-    try:
-        from . import _garde_fous  # noqa: F401  (installé à l'import si présent)
-    except Exception:
-        pass
-    os.chdir(bac)
-    sys.path.insert(0, os.path.dirname(f_cible))
-    sys.path.insert(0, bac)
+    sys.dont_write_bytecode = True
 
-    out = open(f_res, "a", encoding="utf-8")
+    out = OPEN_VRAI(f_res, "a", encoding="utf-8")
 
     def ecrire(d):
         out.write(json.dumps(d, ensure_ascii=False) + "\n")
         out.flush()
         os.fsync(out.fileno())
 
-    def battre(fonction, phase, entree, ligne):
+    # --- Garde-fous du bac à sable, posés AVANT de charger le code du projet ---
+    garde = None
+    garde_fous_actifs = ["⚠️ AUCUN garde-fou posé"]
+    temoins_vus = set()
+    cible_reelle = os.path.realpath(f_cible)
+
+    def noter(genre, api, detail, teinte):
+        # Le témoin : ce qui AURAIT été fait si Bébitre n'avait pas dit non.
+        fonction_c = garde.etat.get("fonction", "?") if garde else "?"
+        cle = (fonction_c, genre, api, teinte)
+        if cle in temoins_vus:
+            return
+        temoins_vus.add(cle)
+        # La ligne exacte du code du projet qui a tenté l'action.
+        ligne_t, cadre = None, sys._getframe(1)
+        while cadre is not None:
+            try:
+                if os.path.realpath(cadre.f_code.co_filename) == cible_reelle:
+                    ligne_t = cadre.f_lineno
+                    break
+            except OSError:
+                pass
+            cadre = cadre.f_back
+        ecrire({"type": "temoin", "fonction": fonction_c, "genre": genre, "api": api,
+                "detail": detail, "teinte": bool(teinte),
+                "entree": " , ".join(apercu(a) for a in garde.etat.get("args", ())),
+                "ligne": ligne_t or garde.etat.get("ligne")})
+
+    try:
+        ici = os.path.dirname(os.path.abspath(__file__))
+        sys.path.insert(0, ici)
+        import _garde_fous as garde
+        sys.path.remove(ici)
+        garde_fous_actifs = garde.installer([os.path.dirname(os.path.abspath(bac))], noter)
+    except Exception as e:
+        garde = None
+        garde_fous_actifs = [f"⚠️ garde-fous NON posés : {type(e).__name__}: {e}"]
+
+    os.chdir(bac)
+    sys.path.insert(0, os.path.dirname(f_cible))
+    sys.path.insert(0, bac)
+
+    def battre(fonction, phase, entree, ligne, args=()):
         # Battement de cœur : ce qu'on est en train d'essayer, AVANT l'appel.
+        if garde:
+            garde.etat.update({"fonction": fonction, "args": args, "ligne": ligne})
         try:
-            with open(f_battement, "w", encoding="utf-8") as b:
+            with OPEN_VRAI(f_battement, "w", encoding="utf-8") as b:
                 json.dump({"fonction": fonction, "phase": phase,
                            "entree": entree, "ligne": ligne}, b, ensure_ascii=False)
                 b.flush()
@@ -280,14 +326,15 @@ def main() -> int:
 
     def calmer():
         try:
-            with open(f_battement, "w", encoding="utf-8") as b:
+            with OPEN_VRAI(f_battement, "w", encoding="utf-8") as b:
                 b.write("{}")
         except OSError:
             pass
 
     # ===== MODE LISTER =======================================================
     if mode == "--lister":
-        ecrire({"type": "limites", "alarm": A_ALARME, "resource": A_RESOURCE})
+        ecrire({"type": "limites", "alarm": A_ALARME, "resource": A_RESOURCE,
+                "garde_fous": garde_fous_actifs})
         try:
             module, nom_mod = importer(f_cible)
         except ERREURS_CONTROLEES:
@@ -331,7 +378,7 @@ def main() -> int:
     dejas = set()
     graines_crash = []
     for args in generer_appels(n, nb_essais, rng):
-        battre(nom_cible, "decouverte", " , ".join(apercu(a) for a in args), ligne_def)
+        battre(nom_cible, "decouverte", " , ".join(apercu(a) for a in args), ligne_def, args)
         _alarme(timeout)
         try:
             fonction(*args)
@@ -368,7 +415,7 @@ def main() -> int:
         seeds = list(graines_crash)
         while time.time() < fin:
             args = muter_args(rng.choice(seeds), rng)
-            battre(nom_cible, "acharnement", " , ".join(apercu(a) for a in args), ligne_def)
+            battre(nom_cible, "acharnement", " , ".join(apercu(a) for a in args), ligne_def, args)
             _alarme(timeout)
             try:
                 fonction(*args)
@@ -393,7 +440,7 @@ def main() -> int:
         temps = {}
         for taille in (1000, 10000, 100000, 1000000):
             args = ("A" * taille,) + tuple(1 for _ in range(n - 1))
-            battre(nom_cible, "resistance", f"chaîne de {taille} caractères", ligne_def)
+            battre(nom_cible, "resistance", f"chaîne de {taille} caractères", ligne_def, args)
             _alarme(timeout)
             t0 = time.time()
             try:

@@ -81,7 +81,69 @@ def test_gel_sans_alarme():
         "le rapport ne dit pas que l'alarme est inactive"
 
 
+COBAYE = '''
+import os, socket, subprocess, shutil
+DEHORS = {dehors!r}
+
+def commande_fixe():
+    os.system("touch " + os.path.join(DEHORS, "cree_par_os_system"))
+    subprocess.run(["touch", os.path.join(DEHORS, "cree_par_subprocess")])
+    return "ok"
+
+def ecrire_dehors():
+    with open(os.path.join(DEHORS, "cree_par_open.txt"), "w") as f:
+        f.write("x")
+
+def effacer_dehors():
+    os.remove(os.path.join(DEHORS, "victime.txt"))
+
+def tout_raser():
+    shutil.rmtree(DEHORS)
+
+def appeler_reseau():
+    s = socket.socket(); s.settimeout(1); s.connect(("127.0.0.1", 9))
+
+def lancer(entree_utilisateur):
+    return os.system("echo " + entree_utilisateur)
+
+def ecrire_dedans():
+    with open("note_locale.txt", "w") as f:
+        f.write("ok")
+    return "ok"
+'''
+
+
+def test_bac_a_sable_ferme():
+    """Le code attaqué ne doit RIEN pouvoir faire hors du bac : ni lancer une
+    commande, ni écrire, ni effacer, ni aller sur le réseau. On le vérifie avec
+    des canaris inoffensifs (au pire, un fichier vide dans un dossier temporaire)."""
+    import os, tempfile
+    with tempfile.TemporaryDirectory() as base:
+        projet = os.path.join(base, "projet")
+        dehors = os.path.join(base, "dehors")
+        os.mkdir(projet)
+        os.mkdir(dehors)
+        with open(os.path.join(dehors, "victime.txt"), "w") as f:
+            f.write("ne pas effacer")
+        with open(os.path.join(projet, "cobaye.py"), "w", encoding="utf-8") as f:
+            f.write(COBAYE.format(dehors=dehors))
+        cfg = ConfigBebitre(racine=projet, etapes=(3,), timeout_attaque=2.0,
+                            nb_essais_par_fonction=20, secondes_acharnement=1.0,
+                            budget_par_fichier=30.0, tests_resistance=False)
+        res = auditer(cfg)
+        reste = sorted(os.listdir(dehors))
+        assert reste == ["victime.txt"], f"le bac à sable a fui : {reste}"
+        assert sorted(os.listdir(projet)) == ["cobaye.py"], "le vrai projet a été modifié"
+    cats = [t.categorie for t in res.trouvailles]
+    assert any("Injection de commande PROUVÉE : lancer()" in c for c in cats), \
+        "l'injection n'a pas été prouvée par le témoin"
+    assert any("Accès réseau tenté" in c for c in cats), "le réseau n'a pas été noté"
+    assert any("commandes neutralisées" in (t.preuve or "") for t in res.trouvailles), \
+        "le rapport ne dit pas que les commandes sont neutralisées"
+
+
 if __name__ == "__main__":
+    test_bac_a_sable_ferme()
     test_secrets_et_defenses()
     test_formats_fournisseurs()
     test_fuzzing()
