@@ -58,6 +58,21 @@ Redémarre l'app Claude. Bébitre apparaît dans tes outils.
 Le résumé retourné est honnête : il dit ce qui a été lu et pas lu, et signale
 un résultat **partiel** ou **non fiable** au lieu d'un faux « aucune faille ».
 
+## La veille et la carte
+
+Elles se pilotent en ligne de commande (Claude Code les lance lui-même) :
+
+```bash
+bebitre -start     # elle veille à chaque enregistrement Git (mode « avertir »)
+bebitre -off       # l'enlever
+bebitre carte      # écrire un modèle de carte du projet, que Claude remplit
+bebitre etat       # où elle en est
+bebitre langages   # la liste exacte des langages lus
+```
+
+Si une carte existe (`.bebitre/carte.md`), les outils MCP ci-dessus la suivent
+aussi, et le résumé dit ce qu'elle a fait sauter.
+
 ## Dans Claude Code
 
 Pas besoin de MCP : Claude Code a un terminal et lance la commande lui-même.

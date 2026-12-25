@@ -28,7 +28,8 @@ RACINE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RACINE))
 
 from bebitre import ConfigBebitre, auditer  # noqa: E402
-from bebitre import balayage, core, rapport  # noqa: E402
+from bebitre import balayage, core, rapport, veille  # noqa: E402
+from bebitre import carte as carte_projet  # noqa: E402
 from bebitre.etapes import etape1_secrets as e1  # noqa: E402
 from bebitre.etapes import etape2_defenses as e2  # noqa: E402
 from bebitre.etapes import etape3_attaques as e3  # noqa: E402
@@ -1020,6 +1021,348 @@ def test_injection_prouvee_par_le_temoin():
             return not any("PROUVÉE" in x for x in categories(_fuzz(d)))
 
     contre_epreuve("injection prouvée par le témoin", trouve, travailleur_casse, propre)
+
+
+# ───────────────────────── LA CARTE DU PROJET (point 6) ──────────────────────
+def _avec_carte(fichiers: dict, carte: str) -> dict:
+    return dict(fichiers, **{".bebitre/carte.md": carte})
+
+
+PROJET_CARTE = {
+    "src/coeur.py": "import os\ndef f(x):\n    os.system('echo ' + x)\n",
+    "ailleurs/dangereux.py": "import os\ndef g(x):\n    os.system('echo ' + x)\n",
+    "ailleurs/cle.py": f"JETON = '{FAUX_GITHUB}'\n",
+    "essais/essai.py": "import os\ndef h(x):\n    os.system('echo ' + x)\n",
+}
+CARTE = ("# Carte\n\ndate: 2099-01-01\n\n## À nous\n- src/\n\n## Venus d'ailleurs (à ne pas fouiller)\n- ailleurs/\n\n"
+         "## Essais (gravité abaissée)\n- essais/\n")
+
+
+def test_carte_ne_cache_jamais_un_critique():
+    """Contre-épreuve de la mission : un secret planté dans un dossier que la carte
+    dit de sauter doit QUAND MÊME sortir. Et le dossier sauté est écrit en haut."""
+    def ok():
+        with dossier(_avec_carte(PROJET_CARTE, CARTE)) as d:
+            res = audit(d, (1, 2))
+            md = rapport.construire_markdown(res.cfg, res.trouvailles)
+        vus = {(t.fichier.replace("\\", "/"), t.gravite) for t in res.trouvailles if t.gravite != "INFO"}
+        secret_sorti = ("ailleurs/cle.py", "CRITIQUE") in vus
+        reste_saute = not any(f == "ailleurs/dangereux.py" for f, _g in vus)
+        en_haut = 0 < md.find("NON fouillés à cause de la carte") < md.find("## Ce que l'araignée")
+        return secret_sorti and reste_saute and en_haut and "`ailleurs/`" in md
+
+    contre_epreuve("carte : ne cache jamais un CRITIQUE", ok,
+                   lambda: casse(e1, "GRAVITE_CRITIQUE", "(personne)"))
+
+
+def test_carte_gravite_essais_et_portes():
+    carte = CARTE + "\n## Portes d'entrée\n- src/coeur.py — reçoit des données\n"
+
+    def ok():
+        fichiers = dict(PROJET_CARTE, **{"essais/cle.py": f"JETON = '{FAUX_GITHUB}'\n"})
+        with dossier(_avec_carte(fichiers, carte)) as d:
+            res = audit(d, (1, 2))
+        g = {t.fichier.replace("\\", "/"): t.gravite for t in res.trouvailles
+             if t.etape in ("secrets", "defenses") and t.fichier}
+        return (g.get("essais/essai.py") == "MOYENNE"       # HAUTE abaissée d'un cran
+                and g.get("essais/cle.py") == "CRITIQUE"    # un CRITIQUE n'est jamais abaissé
+                and g.get("src/coeur.py") == "HAUTE")       # déjà au plafond : pas de « CRITIQUE » inventé
+
+    contre_epreuve("carte : essais abaissés, CRITIQUE intact", ok,
+                   lambda: casse(carte_projet, "_PLUS_BAS", {"HAUTE": "INFO", "MOYENNE": "INFO",
+                                                             "BASSE": "INFO", "CRITIQUE": "INFO"}))
+    # Une porte d'entrée relève un indice d'un cran.
+    with dossier(_avec_carte({"src/lit.c": "void f(char *a, char *b, int n) {\n    memcpy(a, b, n);\n}\n"},
+                             "# Carte\ndate: 2099-01-01\n## Portes d'entrée\n- src/lit.c\n")) as d:
+        res = audit(d, (2,))
+    assert [t.gravite for t in res.trouvailles if t.fichier] == ["MOYENNE"], "la porte d'entrée n'a pas relevé la gravité"
+
+
+def test_carte_est_une_donnee():
+    """La carte est lue comme du texte. Rien de ce qui s'y trouve n'est exécuté, et
+    un chemin qui sort du projet est refusé (et le rapport le dit)."""
+    def ok():
+        with tempfile.TemporaryDirectory() as dehors:
+            canari = os.path.join(dehors, "canari.txt")
+            carte = ("# Carte\ndate: 2099-01-01\n## Venus d'ailleurs\n"
+                     f"- $(python -c \"open(r'{canari}','w')\")\n- `touch {canari}`\n"
+                     "- ../../etc\n- /etc/passwd\n- C:\\Windows\n- ~/secrets\n- ailleurs/\n"
+                     "## Notes\n- __import__('os').system('echo pirate')\n")
+            with dossier(_avec_carte(PROJET_CARTE, carte)) as d:
+                res = audit(d, (1, 2))
+            c = next(t for t in res.trouvailles if t.etape == "carte").extra
+            return (not os.path.exists(canari) and c["ailleurs"].count("ailleurs") == 1
+                    and len(c["refuses"]) >= 4 and res.fiable)
+
+    contre_epreuve("carte : une donnée, jamais exécutée", ok,
+                   lambda: casse(carte_projet, "_chemin_propre", lambda brut: brut.strip() or None))
+
+
+def test_carte_a_rafraichir():
+    def ok():
+        with dossier(_avec_carte(PROJET_CARTE, CARTE.replace("2099-01-01", "2000-01-01"))) as d:
+            res = audit(d, (1,))
+            md = rapport.construire_markdown(res.cfg, res.trouvailles)
+        with dossier(_avec_carte(PROJET_CARTE, CARTE)) as d:      # carte datée du futur : à jour
+            md_a_jour = rapport.construire_markdown(*(lambda r: (r.cfg, r.trouvailles))(audit(d, (1,))))
+        return "Carte à rafraîchir" in md and "Carte à rafraîchir" not in md_a_jour
+
+    contre_epreuve("carte : périmée → « à rafraîchir »", ok,
+                   lambda: casse(carte_projet, "fichiers_changes_depuis", lambda *a: (0, [])))
+
+
+def test_carte_faille_reparee_de_retour():
+    carte = "# Carte\ndate: 2099-01-01\n## Failles déjà réparées\n- a.c:3 — strcpy sans borne\n"
+    casse_encore = "void f(const char *e) {\n    char t[16];\n    strcpy(t, e);\n}\n"
+    repare = "void f(const char *e) {\n    char t[16];\n    snprintf(t, sizeof t, \"%s\", e);\n}\n"
+
+    def ok():
+        with dossier(_avec_carte({"a.c": casse_encore}, carte)) as d:
+            revenue = [(t.categorie, t.gravite) for t in audit(d, (2,)).trouvailles if t.fichier]
+        with dossier(_avec_carte({"a.c": repare}, carte)) as d:
+            c = next(t for t in audit(d, (2,)).trouvailles if t.etape == "carte").extra
+        return (len(revenue) == 1 and revenue[0][0].startswith("⚠️ Faille réparée de retour ?")
+                and revenue[0][1] == "HAUTE" and "rien ne sonne" in c["reparees"][0][2])
+
+    contre_epreuve("carte : faille réparée de retour", ok, lambda: casse(carte_projet, "_TITRES", ()))
+
+
+def test_sans_carte_comme_avant():
+    """Sans carte (ou avec --sans-carte), Bébitre marche comme avant."""
+    with dossier(PROJET_CARTE) as d:
+        sans = audit(d, (1, 2))
+    with dossier(_avec_carte(PROJET_CARTE, CARTE)) as d:
+        ignoree = audit(d, (1, 2), sans_carte=True)
+    cle = lambda r: sorted((t.fichier, t.categorie, t.gravite) for t in r.trouvailles if t.fichier)  # noqa: E731
+    assert not any(t.etape == "carte" for t in sans.trouvailles), "une carte fantôme a été suivie"
+    assert cle(sans) == cle(ignoree), "--sans-carte ne donne pas le même résultat que pas de carte"
+    assert any(f == os.path.join("ailleurs", "dangereux.py") or f == "ailleurs/dangereux.py"
+               for f, _c, _g in cle(sans)), "sans carte, ailleurs/ aurait dû être fouillé"
+
+
+def test_commande_carte_ecrit_un_modele():
+    with dossier(dict(PROJET_CARTE, **{"README.md": "# Mon noyau\n\nUn noyau écrit à partir de zéro.\n"})) as d:
+        with contextlib.redirect_stdout(open(os.devnull, "w", encoding="utf-8")):
+            assert veille.ecrire_carte(d) == 0
+            cible = Path(d) / ".bebitre" / "carte.md"
+            texte = cible.read_text(encoding="utf-8")
+            cible.write_text(texte + "\n- marque\n", encoding="utf-8")
+            assert veille.ecrire_carte(d) == 2, "le modèle a écrasé une carte existante"
+        assert cible.read_text(encoding="utf-8").endswith("- marque\n")
+        assert "Mon noyau" in texte and "Un noyau écrit à partir de zéro." in texte
+        assert all(nom in texte for nom in ("src/", "ailleurs/", "essais/")), "les dossiers trouvés ne sont pas listés"
+        assert carte_projet.lire(texte, cible).vide(), "le modèle vide change déjà quelque chose"
+
+
+# ─────────────────────── ELLE VEILLE : le crochet (point 4) ──────────────────
+@contextlib.contextmanager
+def depot(fichiers: dict):
+    """Un vrai dépôt Git jetable, avec un premier enregistrement."""
+    if not shutil.which("git"):
+        raise Saute("git n'est pas installé sur cette machine")
+    with dossier(fichiers) as d:
+        d = os.path.realpath(d)
+        for args in (["init", "-q"], ["config", "user.email", "essai@exemple.test"],
+                     ["config", "user.name", "essai"], ["config", "commit.gpgsign", "false"],
+                     ["config", "core.autocrlf", "false"], ["add", "-A"],
+                     ["commit", "-q", "--no-verify", "-m", "départ"]):
+            subprocess.run(["git", "-C", d, *args], check=True, capture_output=True)
+        yield d
+
+
+def _git(d, *args):
+    return subprocess.run(["git", "-C", d, *args], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+
+
+def _muet(fonction, *args, **kw):
+    """Appelle une commande de la veille sans son bavardage."""
+    with open(os.devnull, "w", encoding="utf-8") as nul, \
+            contextlib.redirect_stdout(nul), contextlib.redirect_stderr(nul):
+        return fonction(*args, **kw)
+
+
+def _ecrire(d, rel, contenu, ajouter=True):
+    Path(d, rel).parent.mkdir(parents=True, exist_ok=True)
+    Path(d, rel).write_text(contenu, encoding="utf-8")
+    if ajouter:
+        subprocess.run(["git", "-C", d, "add", "--", rel], check=True, capture_output=True)
+
+
+def _journal(d) -> list:
+    try:
+        return [l for l in Path(d, ".bebitre", "journal.md").read_text(encoding="utf-8").splitlines()
+                if l.startswith("- ")]
+    except OSError:
+        return []
+
+
+def test_veille_voit_un_secret_dans_un_fichier_modifie():
+    def ok():
+        with depot({"a.py": "x = 1\n"}) as d:
+            _muet(veille.installer, d, sans_base=True)
+            _ecrire(d, "a.py", f"x = 1\nJETON = '{FAUX_GITHUB}'\n")
+            avertit = _muet(veille.veiller, d)              # mode avertir : dit, ne bloque pas
+            ligne = (_journal(d) or [""])[-1]
+            _muet(veille.changer_mode, d, "bloquer")
+            bloque = _muet(veille.veiller, d)               # mode bloquer : arrête
+            return avertit == 0 and bloque == 1 and "[CRITIQUE] Jeton GitHub — a.py:2" in ligne
+
+    contre_epreuve("veille : secret dans un fichier modifié", ok,
+                   lambda: casse(veille, "_fichiers_de_l_enregistrement", lambda racine: []))
+
+
+def test_veille_ne_relit_pas_un_fichier_non_touche():
+    def ok():
+        with depot({"vieux.py": "import os\ndef f(x):\n    os.system('echo ' + x)\n", "b.py": "y = 1\n"}) as d:
+            _muet(veille.installer, d, sans_base=True)
+            _ecrire(d, "b.py", "y = 2\n")
+            _muet(veille.veiller, d)
+            ligne = (_journal(d) or [""])[-1]
+            return "1 fichier(s) : b.py" in ligne and "nouveau : 0" in ligne and "vieux.py" not in ligne
+
+    def tout_relire(racine):
+        return [n for n in _git(str(racine), "ls-files").stdout.split("\n") if n]
+
+    contre_epreuve("veille : un fichier non touché n'est pas relu", ok,
+                   lambda: casse(veille, "_fichiers_de_l_enregistrement", tout_relire))
+
+
+def test_veille_une_alerte_connue_ne_revient_pas():
+    def ok():
+        with depot({"a.py": "x = 1\n"}) as d:
+            _muet(veille.installer, d, sans_base=True)
+            _ecrire(d, "a.py", "import os\ndef f(x):\n    os.system('echo ' + x)\n")
+            _muet(veille.veiller, d)
+            _ecrire(d, "a.py", "# une ligne de plus : le défaut change de ligne\nimport os\ndef f(x):\n    os.system('echo ' + x)\n")
+            _muet(veille.veiller, d)
+            j = _journal(d)
+            return len(j) == 2 and "nouveau : 1" in j[0] and "nouveau : 0" in j[1] and "déjà connu : 1" in j[1]
+
+    contre_epreuve("veille : une alerte déjà connue ne revient pas", ok,
+                   lambda: casse(veille, "empreinte", lambda t, ligne="": os.urandom(6).hex()))
+
+
+def test_veille_n_ecrase_pas_un_crochet_existant():
+    le_mien = "#!/bin/sh\n# mon crochet à moi\nexit 0\n"
+
+    def ok():
+        with depot({"a.py": "x = 1\n"}) as d:
+            crochet = veille.dossier_crochets(Path(d)) / "pre-commit"
+            crochet.parent.mkdir(parents=True, exist_ok=True)
+            crochet.write_text(le_mien, encoding="utf-8")
+            code = _muet(veille.installer, d, sans_base=True)
+            return (code == 2 and crochet.read_text(encoding="utf-8") == le_mien
+                    and not Path(d, ".bebitre", "veille.json").exists())
+
+    contre_epreuve("veille : un crochet existant n'est pas écrasé", ok,
+                   lambda: casse(veille, "MARQUE", ""))
+
+
+def test_veille_off_remet_le_projet_comme_avant():
+    def photo(d):
+        fichiers = sorted(str(p.relative_to(d)).replace("\\", "/") for p in Path(d).rglob("*")
+                          if ".git" not in p.relative_to(d).parts[:1])
+        contenus = {f: Path(d, f).read_bytes() for f in fichiers if Path(d, f).is_file()}
+        crochets = sorted(p.name for p in veille.dossier_crochets(Path(d)).glob("*") if not p.name.endswith(".sample"))
+        return fichiers, contenus, crochets, _git(d, "status", "--porcelain").stdout
+
+    def ok():
+        for depart in ({"a.py": "x = 1\n"},                                      # pas de .gitignore
+                       {"a.py": "x = 1\n", ".gitignore": "*.o\nbuild/\n"}):      # un .gitignore à garder intact
+            for discret in (False, True):
+                with depot(depart) as d:
+                    avant = photo(d)
+                    _muet(veille.installer, d, discret=discret)
+                    assert photo(d) != avant, "l'installation n'a rien changé ?"
+                    if discret:
+                        assert _git(d, "status", "--porcelain").stdout == avant[3], \
+                            "le mode discret a laissé une trace visible par Git"
+                    _ecrire(d, "a.py", "x = 2\n")
+                    _muet(veille.veiller, d)
+                    _git(d, "restore", "--staged", "--worktree", "a.py")
+                    _muet(veille.desinstaller, d)
+                    if photo(d) != avant:
+                        return False
+        return True
+
+    contre_epreuve("veille : -off remet le projet comme avant", ok,
+                   lambda: casse(veille, "_retirer_ignore", lambda info: None))
+
+
+def test_veille_journal_sans_secret():
+    def ok():
+        with depot({"a.py": "x = 1\n"}) as d:
+            _muet(veille.installer, d, sans_base=True)
+            _ecrire(d, "a.py", f"JETON = '{FAUX_GITHUB}'\nmot_de_passe = 'Sup3rM0tDeP4sse!'\n")
+            _muet(veille.veiller, d)
+            ecrit = "".join(p.read_text(encoding="utf-8", errors="replace")
+                            for p in Path(d, ".bebitre").glob("*") if p.is_file())
+            return bool(_journal(d)) and FAUX_GITHUB not in ecrit and "Sup3rM0tDeP4sse" not in ecrit
+
+    contre_epreuve("veille : jamais un secret dans le journal", ok,
+                   lambda: casse(veille, "_court", lambda t: f"{t.categorie} {FAUX_GITHUB}"))
+
+
+def test_veille_vrai_enregistrement_git():
+    """De bout en bout, avec un vrai « git commit » qui lance le vrai crochet."""
+    def ok():
+        with depot({"a.py": "x = 1\n"}) as d:
+            _muet(veille.installer, d, sans_base=True)
+            _ecrire(d, "a.py", f"JETON = '{FAUX_GITHUB}'\n")
+            passe = _git(d, "commit", "-q", "-m", "avec un secret, mode avertir")
+            _muet(veille.changer_mode, d, "bloquer")
+            _ecrire(d, "b.py", f"AUTRE = '{FAUX_STRIPE}'\n")
+            arrete = _git(d, "commit", "-q", "-m", "avec un secret, mode bloquer")
+            enregistres = _git(d, "log", "--format=%s").stdout
+            return (passe.returncode == 0 and arrete.returncode != 0
+                    and "mode bloquer" not in enregistres and len(_journal(d)) == 2)
+
+    contre_epreuve("veille : vrai git commit", ok,
+                   lambda: casse(veille, "_texte_crochet", lambda: "#!/bin/sh\n# BEBITRE-VEILLE\nexit 0\n"))
+
+
+def test_veille_un_probleme_ne_bloque_jamais():
+    """Si Bébitre plante, l'enregistrement passe quand même (même en mode bloquer)."""
+    with depot({"a.py": "x = 1\n"}) as d:
+        _muet(veille.installer, d, mode="bloquer", sans_base=True)
+        _ecrire(d, "a.py", "x = 2\n")
+
+        def plante(dossier):
+            raise RuntimeError("panne simulée")
+
+        with casse(veille, "_veiller", plante):
+            assert _muet(veille.veiller, d) == 0, "une panne de Bébitre a bloqué l'enregistrement"
+        assert any("problème" in l for l in _journal(d)), "la panne n'est pas notée au journal"
+
+
+def test_veille_jamais_d_attaque():
+    """La veille ne fait que LIRE : le code enregistré n'est jamais exécuté."""
+    with tempfile.TemporaryDirectory() as dehors:
+        canari = os.path.join(dehors, "execute.txt")
+        with depot({"a.py": "x = 1\n"}) as d:
+            _muet(veille.installer, d, sans_base=True)
+            _ecrire(d, "piege.py", f"open(r'{canari}', 'w').close()\ndef f(x):\n    return x[9]\n")
+            _muet(veille.veiller, d)
+            assert _journal(d), "la veille n'a pas tourné"
+        assert not os.path.exists(canari), "la veille a EXÉCUTÉ le code du projet"
+
+
+# ─────────────────────── LE README DIT LA VÉRITÉ (point 3) ───────────────────
+def test_readme_liste_exacte_des_langages():
+    """Le README donne la liste exacte des langages lus, avec leur profondeur,
+    et n'écrit jamais « tous les langages »."""
+    readme = (RACINE / "README.md").read_text(encoding="utf-8")
+    assert "tous les langages" not in readme.lower(), "le README promet « tous les langages »"
+    for langage, _fichiers, profondeur in lecture_motifs.tableau_langages():
+        ligne = next((l for l in readme.splitlines() if l.startswith("|") and f"**{langage}**" in l), None)
+        assert ligne, f"le README ne liste pas le langage « {langage} »"
+        assert profondeur in ligne, f"README : « {langage} » devrait être marqué « {profondeur} »"
+    listes = [l for l in readme.splitlines() if l.startswith("| **")]
+    connus = {l for l, _f, _p in lecture_motifs.tableau_langages()}
+    en_trop = [l for l in listes if ("par motifs" in l or "en profondeur" in l)
+               and not any(f"**{c}**" in l for c in connus)]
+    assert not en_trop, f"le README annonce un langage que Bébitre ne lit pas : {en_trop}"
 
 
 # ─────────────────────────────── LANCEUR ─────────────────────────────────
