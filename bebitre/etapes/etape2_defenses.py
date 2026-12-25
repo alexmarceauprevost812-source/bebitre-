@@ -26,6 +26,7 @@ from ..config import (
 )
 from ..trouvaille import Trouvaille
 from ..utils import chemin_relatif, lire_texte, parcourir_fichiers
+from .lecture_c import EXT_C, analyser_c
 
 
 # ---------------------------------------------------------------------------
@@ -325,7 +326,7 @@ EXT_CODE = {
 
 def extensions_analysees() -> set:
     """Les langages que l'étape 2 sait vraiment regarder."""
-    return {".py"} | EXT_MOTIFS
+    return {".py"} | EXT_MOTIFS | EXT_C
 
 
 def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
@@ -359,6 +360,8 @@ def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
         if ext == ".py":
             trouvailles.extend(_analyser_python(contenu, rel))
             trouvailles.extend(_sql_dans_python(contenu, rel))
+        elif ext in EXT_C:
+            trouvailles.extend(analyser_c(contenu, rel))
         else:
             trouvailles.extend(_analyser_texte(contenu, rel, ext))
 
@@ -366,6 +369,10 @@ def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
         return ", ".join(f"{n} {e}" for e, n in sorted(d.items(), key=lambda x: -x[1])) or "aucun"
 
     total_non = sum(non_analyses.values())
+    nb_c = sum(n for e, n in analyses.items() if e in EXT_C)
+    note_c = (f" Attention : les {nb_c} fichier(s) C/C++ sont lus PAR MOTIFS seulement "
+              "(indices à vérifier, pas des preuves ; ne rien y trouver ne veut pas dire "
+              "qu'ils sont sûrs)." if nb_c else "")
     trouvailles.append(Trouvaille(
         etape="couverture",
         categorie=("⚠️ Code NON analysé par l'étape 2" if total_non
@@ -376,10 +383,11 @@ def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
             + (f"Fichiers de code NON analysés (langage que Bébitre ne sait pas lire) : "
                f"{_liste(non_analyses)}. Pour eux, « aucune faille » ne veut RIEN dire."
                if total_non else "Aucun fichier de code laissé de côté.")
+            + note_c
         ),
         reparation=("" if not total_non else
                     "Ces fichiers demandent une relecture humaine ou un outil fait pour ce "
                     "langage. Bébitre ne peut pas se prononcer dessus."),
-        extra={"analyses": analyses, "non_analyses": non_analyses},
+        extra={"analyses": analyses, "non_analyses": non_analyses, "par_motifs": nb_c},
     ))
     return trouvailles

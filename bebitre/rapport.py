@@ -43,7 +43,7 @@ def bilan(trouvailles: list[Trouvaille]) -> dict:
     """Ce qui a été regardé / pas regardé, tiré des trouvailles de contexte."""
     b = {
         "lus": None, "sautes": 0, "binaires": 0,
-        "analyses": {}, "non_analyses": {},
+        "analyses": {}, "non_analyses": {}, "par_motifs": 0,
         "non_fiable": [], "partiel": [],
     }
     for t in trouvailles:
@@ -54,6 +54,7 @@ def bilan(trouvailles: list[Trouvaille]) -> dict:
         elif t.etape == "couverture":
             b["analyses"] = t.extra.get("analyses", {})
             b["non_analyses"] = t.extra.get("non_analyses", {})
+            b["par_motifs"] = t.extra.get("par_motifs", 0)
         if "AUCUN FICHIER LU" in t.categorie or "interrompue" in t.categorie:
             b["non_fiable"].append(t)
         if "temps max" in t.categorie or "arrêté avant la fin" in t.categorie:
@@ -83,6 +84,10 @@ def verdict(trouvailles: list[Trouvaille]) -> tuple[str, bool]:
                         f"({detail}) — langage que Bébitre ne sait pas lire")
     if b["sautes"]:
         reserves.append(f"{b['sautes']} fichier(s) ont été sautés (illisibles ou trop gros)")
+    if b["par_motifs"]:
+        reserves.append(f"{b['par_motifs']} fichier(s) C/C++ n'ont été lus que PAR MOTIFS — "
+                        "des indices, pas des preuves ; ne rien y trouver ne veut pas dire "
+                        "qu'ils sont sûrs")
     if reelles:
         base = f"{len(reelles)} problème(s) trouvé(s)."
         if reserves:
@@ -139,6 +144,11 @@ def construire_markdown(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> st
     if b["analyses"] or b["non_analyses"]:
         ana = ", ".join(f"{n} {e}" for e, n in sorted(b["analyses"].items(), key=lambda x: -x[1])) or "aucun"
         L.append(f"- Code analysé par l'étape 2 : {ana}")
+        if b["par_motifs"]:
+            L.append(f"- **Dont {b['par_motifs']} fichier(s) C/C++ lus PAR MOTIFS seulement** : "
+                     "Bébitre y repère des appels connus pour être risqués, sans comprendre "
+                     "le programme. Ce sont des indices à vérifier. Une faille de logique ou "
+                     "un dépassement fait à la main n'y est PAS vu.")
         if b["nb_non_analyses"]:
             non = ", ".join(f"{n} {e}" for e, n in sorted(b["non_analyses"].items(), key=lambda x: -x[1]))
             L.append(f"- **Code NON analysé (langage non pris en charge) : {non}** — "
@@ -286,7 +296,8 @@ def resume_terminal(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> str:
     L = ["", "🕷️  Bébitre — résumé", "=" * 44]
     if b["lus"] is not None:
         L.append(f"  Lu : {b['lus']} fichier(s) texte · sautés : {b['sautes']} · "
-                 f"code non analysé : {b['nb_non_analyses']}")
+                 f"code non analysé : {b['nb_non_analyses']}"
+                 + (f" · C lu par motifs : {b['par_motifs']}" if b["par_motifs"] else ""))
     for grav in (GRAVITE_CRITIQUE, GRAVITE_HAUTE, GRAVITE_MOYENNE, GRAVITE_BASSE):
         if compte.get(grav):
             L.append(f"  {EMOJI[grav]} {grav:9} : {compte[grav]}")

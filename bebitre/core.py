@@ -86,6 +86,15 @@ def auditer(
         resultat.arrete = True
         resultat.trouvailles.append(_arret("pendant le balayage des fichiers"))
         return resultat
+    except Exception as e:  # le balayage ne doit jamais faire tomber l'audit en silence
+        resultat.interrompu = True
+        resultat.trouvailles.append(Trouvaille(
+            etape="balayage", categorie="⚠️ Balayage des fichiers interrompue",
+            gravite=GRAVITE_HAUTE,
+            description=(f"Le parcours des fichiers s'est arrêté sur une erreur : {e}. "
+                        "RIEN n'a été analysé — « aucune faille » ne veut rien dire."),
+            reparation="Vérifie le chemin et les droits d'accès, puis relance."))
+        return resultat
     resultat.fichiers_lus = bal.lus
     resultat.fichiers_sautes = len(bal.sautes)
 
