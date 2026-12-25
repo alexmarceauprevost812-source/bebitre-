@@ -84,6 +84,21 @@ def construire_markdown(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> st
                 L.append(f"| {EMOJI[grav]} {grav} | {compte[grav]} |")
     L.append("")
 
+    # -- Reconnaissance (le flow intelligent) ------------------------------
+    recon = [t for t in trouvailles if t.etape == "recon"]
+    if recon:
+        L.append("## 🕷️ Reconnaissance — ce que l'araignée a vu")
+        L.append("")
+        for t in recon:
+            if t.description:
+                L.append(t.description)
+            if t.preuve:
+                L.append("")
+                L.append(f"> {t.preuve}")
+        L.append("")
+    # On retire la recon du détail (déjà montrée ici).
+    trouvailles = [t for t in trouvailles if t.etape != "recon"]
+
     # -- Points chauds (red team) -----------------------------------------
     chauds = _points_chauds([t for t in trouvailles if t.gravite != GRAVITE_INFO])
     if chauds:

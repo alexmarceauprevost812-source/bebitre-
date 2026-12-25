@@ -1,17 +1,18 @@
-# 🪲 Bébitre
+# 🕷️ Bébitre
 
-**Un arbitre dans ton code.**
+**Une araignée dans ton code.**
 
-Bébitre est une bébitte qui rampe dans tes projets : elle trouve les secrets
+Bébitre est une araignée qui rampe dans tes projets : elle trouve les secrets
 et les failles, puis elle **attaque pour vrai** pour trouver où ça casse ou où
-ça gèle — pour que tu puisses solidifier ton projet *avant* qu'il parte au
-monde.
+ça gèle. Et quand elle trouve une faille, au lieu de passer à la suivante, elle
+**met le poids dessus** (acharnement) pour voir jusqu'où ça va — pour que tu
+puisses solidifier ton projet *avant* qu'il parte au monde.
 
 C'est un outil **légitime d'audit de sécurité**. Il travaille sur **TES
 projets à toi**, pour trouver les failles et les **réparer**, jamais pour
 fabriquer une arme réutilisable ailleurs.
 
-> Produit du Québec 🪲
+> Produit du Québec 🕷️
 
 ---
 
@@ -32,12 +33,23 @@ Lit le projet et dresse la carte de ses protections — et surtout de ses
 donne à l'étape 3 pour savoir où frapper.
 
 ### 3. 💥 Vraies attaques (fuzzing)
-Ne lit plus seulement le code : le **brasse**. Envoie des milliers d'entrées
-méchantes (vides, trop longues, mauvais type, valeurs folles, imbrications
-profondes…) aux fonctions du projet pour trouver ce qui **plante** (crash) ou
-ce qui **fige** (gel / jam). Tout tourne :
+Ne lit plus seulement le code : le **brasse**. Le *flow* de l'araignée :
+
+1. **Reconnaissance** — elle regarde TOUT le projet et décide par où commencer
+   (les gros fichiers juteux d'abord, puis les plus petits).
+2. **Découverte** — elle envoie des milliers d'entrées méchantes (vides, trop
+   longues, mauvais type, valeurs folles, imbrications profondes…) à chaque
+   fonction pour trouver ce qui **plante** (crash) ou **fige** (gel / jam).
+3. **Acharnement** — dès qu'une faille est trouvée, elle met le poids dessus :
+   elle mute autour de l'entrée fautive pour trouver pire, et réduit l'entrée
+   au **plus petit cas qui casse** (pour pointer la vraie ligne).
+4. **Résistance** — elle envoie des entrées de plus en plus grosses pour
+   trouver ce qui ralentit, gonfle en mémoire ou fige sous la charge.
+
+Tout tourne :
 - sur une **copie** du projet (bac à sable), jamais sur l'original ;
-- dans des sous-processus **isolés** avec des limites de mémoire et de temps.
+- dans des sous-processus **isolés** (plusieurs fichiers en parallèle) avec des
+  limites de mémoire et de temps.
 
 ### 4. 📄 Rapport (red team)
 Rassemble tout, **trie du plus grave au moins grave**, pointe les **points
@@ -59,6 +71,9 @@ python -m bebitre /chemin/vers/LexCore --etapes 1,2
 
 # Fuzzing plus poussé
 python -m bebitre /chemin/vers/LexCore --essais 150
+
+# Acharnement plus long sur chaque faille (jusqu'à 120 s)
+python -m bebitre /chemin/vers/LexCore --acharnement 120
 
 # Sans l'étape 3 (aucune exécution de code)
 python -m bebitre /chemin/vers/LexCore --sans-attaque
@@ -112,9 +127,13 @@ dans un environnement que tu peux jeter.
 
 - ✅ Étape 1 — Secrets (code + historique Git)
 - ✅ Étape 2 — Carte des défenses (Python en profondeur via AST, autres langages par motifs)
-- ✅ Étape 3 — Fuzzing des fonctions **Python** (crashs + gels, en bac à sable)
-- ✅ Étape 4 — Rapport trié + points chauds (Markdown + JSON)
-- 🔜 À venir — Fuzzing du **C** et d'un vrai noyau, fuzzing des classes/objets,
-  attaques réseau sur les apps qui tournent, APK Android.
+- ✅ Reconnaissance — plan d'attaque : les fichiers les plus juteux d'abord
+- ✅ Étape 3 — Fuzzing des fonctions **Python** : découverte, **acharnement**
+  (mutation + cas minimal), **résistance** (montée en charge), en parallèle,
+  en bac à sable
+- ✅ Étape 4 — Rapport trié + points chauds, **fichier et ligne exacts** (Markdown + JSON)
+- 🔜 À venir — « preuve d'accès » inoffensive (prouver qu'une faille mène plus
+  loin, avec un fichier-témoin), fuzzing du **C** et d'un vrai noyau, fuzzing
+  des classes/objets, attaques réseau sur les apps qui tournent, APK Android.
 
-Bébitre v0.1.0 — un début solide à faire grandir.
+Bébitre v0.2.0 — l'araignée a des crocs. 🕷️

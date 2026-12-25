@@ -17,6 +17,7 @@ from typing import Callable
 
 from .config import ConfigBebitre
 from .trouvaille import Trouvaille, trier, compter_par_gravite
+from . import recon
 from .etapes import etape1_secrets, etape2_defenses, etape3_attaques
 
 
@@ -52,6 +53,16 @@ def auditer(
     """
     cfg.verifier_portee()  # garde-fou : refuse une portée dangereuse
     resultat = ResultatAudit(cfg=cfg)
+
+    # Reconnaissance : l'araignée regarde tout le projet avant de frapper.
+    # Elle tourne quand l'étape 3 (attaques) est demandée, pour planifier.
+    if 3 in cfg.etapes:
+        if sur_etape:
+            sur_etape(0, "Reconnaissance")
+        try:
+            resultat.trouvailles.extend(recon.analyser(cfg).trouvailles)
+        except Exception:
+            pass
 
     for numero in cfg.etapes:
         if numero not in NOMS_ETAPES:

@@ -20,8 +20,8 @@ from .rapport import ecrire_rapports, resume_terminal
 
 
 BANNIERE = r"""
-  🪲  B É B I T R E
-  un arbitre dans ton code — audit de sécurité
+  🕷️  B É B I T R E
+  une araignée dans ton code — audit de sécurité
 """
 
 
@@ -38,6 +38,14 @@ def _parser() -> argparse.ArgumentParser:
                    help="Nombre d'entrées envoyées à chaque fonction (étape 3).")
     p.add_argument("--timeout", type=float, default=5.0,
                    help="Secondes avant de déclarer une fonction « gelée ».")
+    p.add_argument("--acharnement", type=float, default=25.0,
+                   help="Secondes max d'acharnement sur une faille trouvée (jusqu'à 120).")
+    p.add_argument("--parallele", type=int, default=2,
+                   help="Nombre de fichiers attaqués en parallèle (défaut 2).")
+    p.add_argument("--budget", type=float, default=90.0,
+                   help="Temps max (secondes) pour attaquer un fichier.")
+    p.add_argument("--sans-resistance", action="store_true",
+                   help="Ne fait pas les tests de montée en charge (étape 3).")
     p.add_argument("--rapports", default=None,
                    help="Dossier où écrire les rapports (défaut : <projet>/.bebitre).")
     p.add_argument("--sans-attaque", action="store_true",
@@ -64,6 +72,10 @@ def main(argv: list[str] | None = None) -> int:
         etapes=etapes,
         nb_essais_par_fonction=args.essais,
         timeout_attaque=args.timeout,
+        secondes_acharnement=min(max(args.acharnement, 0), 120),
+        tests_resistance=not args.sans_resistance,
+        budget_par_fichier=args.budget,
+        parallele=args.parallele,
         graine=args.graine,
         dossier_rapports=Path(args.rapports) if args.rapports else None,
     )

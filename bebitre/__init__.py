@@ -1,8 +1,9 @@
 """
-Bébitre 🪲 — Un arbitre dans ton code.
+Bébitre 🕷️ — Une araignée dans ton code.
 
-Une bébitte qui rampe dans tes projets, trouve les secrets et les failles,
-puis attaque pour vrai afin de trouver où ça casse ou où ça gèle — pour que tu
+Une araignée qui rampe dans tes projets, trouve les secrets et les failles,
+puis attaque pour vrai afin de trouver où ça casse ou où ça gèle — et quand
+elle trouve une faille, elle met le poids dessus (acharnement) — pour que tu
 puisses solidifier avant que ça parte au monde.
 
 Pour TES projets à toi seulement. On trouve les failles pour les RÉPARER.
@@ -39,4 +40,4 @@ __all__ = [
     "GRAVITE_INFO",
 ]
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

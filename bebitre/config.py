@@ -78,6 +78,20 @@ class ConfigBebitre:
     # Nombre d'entrées différentes envoyées à chaque fonction pendant le fuzzing.
     nb_essais_par_fonction: int = 60
 
+    # ACHARNEMENT : quand une faille est trouvée, l'araignée met le poids dessus.
+    # Secondes max passées à s'acharner autour d'UNE faille (jusqu'à 120).
+    secondes_acharnement: float = 25.0
+
+    # RÉSISTANCE : envoyer des entrées de plus en plus grosses pour trouver
+    # les points qui ralentissent, gonflent en mémoire ou figent.
+    tests_resistance: bool = True
+
+    # Temps total max (secondes) pour attaquer UN fichier.
+    budget_par_fichier: float = 90.0
+
+    # Nombre de fichiers attaqués en parallèle (2 cœurs par défaut).
+    parallele: int = 2
+
     # Graine aléatoire : même graine = mêmes attaques (pour rejouer un crash).
     graine: int = 1994
 
