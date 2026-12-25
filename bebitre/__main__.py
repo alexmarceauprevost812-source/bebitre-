@@ -97,6 +97,18 @@ def main(argv: list[str] | None = None) -> int:
     print()
     print(f"📄  Rapport complet : {chemins['markdown']}")
     print(f"📄  Version JSON    : {chemins['json']}")
+
+    # Bilan de fiabilité — on refuse le faux calme.
+    if not resultat.fiable:
+        print()
+        print("╔══════════════════════════════════════════════════════════╗")
+        if resultat.zero_lu:
+            print("║  ⚠️  AUCUN FICHIER LU — « aucune faille » ne veut RIEN dire  ║")
+        if resultat.interrompu:
+            print("║  ⚠️  UNE ÉTAPE S'EST INTERROMPUE — résultat incomplet        ║")
+        print("╚══════════════════════════════════════════════════════════╝")
+        return 3
+
     return 0
 
 

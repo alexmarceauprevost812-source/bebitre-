@@ -15,9 +15,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from .config import ConfigBebitre
+from .config import ConfigBebitre, GRAVITE_INFO, GRAVITE_HAUTE
 from .trouvaille import Trouvaille, trier, compter_par_gravite
-from . import recon
+from . import recon, balayage
 from .etapes import etape1_secrets, etape2_defenses, etape3_attaques
 
 
@@ -32,6 +32,10 @@ NOMS_ETAPES = {
 class ResultatAudit:
     cfg: ConfigBebitre
     trouvailles: list[Trouvaille] = field(default_factory=list)
+    fichiers_lus: int = 0
+    fichiers_sautes: int = 0
+    interrompu: bool = False       # une étape a planté
+    zero_lu: bool = False          # aucun fichier texte lu alors qu'on scannait
 
     @property
     def resume(self) -> dict[str, int]:
@@ -39,6 +43,11 @@ class ResultatAudit:
 
     def triees(self) -> list[Trouvaille]:
         return trier(self.trouvailles)
+
+    @property
+    def fiable(self) -> bool:
+        """Faux si on ne peut pas faire confiance au « aucune faille »."""
+        return not (self.interrompu or self.zero_lu)
 
 
 def auditer(
@@ -53,6 +62,38 @@ def auditer(
     """
     cfg.verifier_portee()  # garde-fou : refuse une portée dangereuse
     resultat = ResultatAudit(cfg=cfg)
+
+    # Balayage robuste UNE fois (réutilisé par les étapes 1 et 2).
+    # Un fichier illisible est sauté et compté, jamais fatal.
+    bal = balayage.balayer(cfg)
+    cfg._balayage = bal  # cache pour utils.parcourir_fichiers
+    resultat.fichiers_lus = bal.lus
+    resultat.fichiers_sautes = len(bal.sautes)
+
+    scanne_texte = (1 in cfg.etapes) or (2 in cfg.etapes)
+    if scanne_texte:
+        apercu = "; ".join(f"{c} → {r}" for c, r in bal.sautes[:15])
+        if len(bal.sautes) > 15:
+            apercu += f"; … (+{len(bal.sautes) - 15} autres)"
+        resultat.trouvailles.append(Trouvaille(
+            etape="balayage", categorie="Bilan du balayage", gravite=GRAVITE_INFO,
+            description=(f"{bal.lus} fichier(s) texte lu(s), {len(bal.sautes)} sauté(s), "
+                        f"{bal.nb_binaires} binaire(s) ignoré(s)."),
+            reparation=("" if not bal.sautes else
+                        "Les fichiers sautés n'ont pas été analysés. Si certains "
+                        "comptent, rends-les lisibles (ex. un lien WSL cassé sous "
+                        "Windows) et relance."),
+            preuve=("Fichiers sautés : " + apercu) if bal.sautes else "",
+        ))
+        if bal.lus == 0:
+            resultat.zero_lu = True
+            resultat.trouvailles.append(Trouvaille(
+                etape="balayage", categorie="⚠️ AUCUN FICHIER LU", gravite=GRAVITE_HAUTE,
+                description=("Zéro fichier texte n'a pu être lu. « Aucune faille » ne "
+                            "veut RIEN dire ici — ne t'y fie pas."),
+                reparation=("Vérifie le chemin du projet et les droits d'accès. Sous "
+                            "Windows, méfie-toi des liens créés par WSL."),
+            ))
 
     # Reconnaissance : l'araignée regarde tout le projet avant de frapper.
     # Elle tourne quand l'étape 3 (attaques) est demandée, pour planifier.
@@ -73,11 +114,13 @@ def auditer(
         try:
             resultat.trouvailles.extend(fonction(cfg))
         except Exception as e:  # une étape qui plante ne doit pas tuer l'audit
+            resultat.interrompu = True
             resultat.trouvailles.append(Trouvaille(
                 etape=nom.lower(),
-                categorie=f"Étape {numero} interrompue",
-                gravite="INFO",
-                description=f"L'étape « {nom} » a rencontré une erreur : {e}",
+                categorie=f"⚠️ Étape {numero} interrompue",
+                gravite=GRAVITE_HAUTE,
+                description=(f"L'étape « {nom} » s'est arrêtée sur une erreur : {e}. "
+                            "Le résultat est incomplet — « aucune faille » n'est pas fiable."),
                 reparation="Relance l'audit ; si ça persiste, signale-le.",
             ))
 

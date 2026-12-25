@@ -63,12 +63,20 @@ def construire_markdown(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> st
     maintenant = _dt.datetime.now().strftime("%Y-%m-%d %H:%M")
 
     L: list[str] = []
-    L.append("# 🪲 Rapport Bébitre")
+    L.append("# 🕷️ Rapport Bébitre")
     L.append("")
     L.append(f"**Projet audité :** `{cfg.racine}`  ")
     L.append(f"**Date :** {maintenant}  ")
     L.append(f"**Étapes exécutées :** {', '.join(str(e) for e in cfg.etapes)}")
     L.append("")
+
+    # Bandeau de fiabilité : on refuse le faux calme.
+    non_fiable = [t for t in trouvailles
+                  if "AUCUN FICHIER LU" in t.categorie or "interrompue" in t.categorie]
+    if non_fiable:
+        L.append("> ⚠️ **RÉSULTAT NON FIABLE.** " +
+                 " ".join(t.description for t in non_fiable))
+        L.append("")
 
     # -- Résumé ------------------------------------------------------------
     L.append("## Résumé")

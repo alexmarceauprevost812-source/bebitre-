@@ -20,26 +20,17 @@ from .config import (
 
 def parcourir_fichiers(cfg: ConfigBebitre) -> Iterator[Path]:
     """
-    Donne tous les fichiers texte du projet, un par un, en sautant les
-    dossiers de bruit (node_modules, .git, venv, ...) et les binaires.
+    Donne tous les fichiers texte du projet, un par un.
+
+    S'appuie sur le balayage robuste (bebitre.balayage) : un fichier illisible
+    est sauté et compté, jamais fatal. Si le balayage a déjà été fait pour cet
+    audit (mis en cache sur cfg), on le réutilise au lieu de re-parcourir.
     """
-    racine = cfg.racine
-    for chemin in racine.rglob("*"):
-        # On saute tout ce qui est dans un dossier ignoré.
-        if any(part in DOSSIERS_IGNORES for part in chemin.parts):
-            continue
-        if not chemin.is_file():
-            continue
-        if chemin.suffix.lower() in EXTENSIONS_BINAIRES:
-            continue
-        try:
-            if chemin.stat().st_size > TAILLE_MAX_FICHIER:
-                continue
-        except OSError:
-            continue
-        # Garde-fou : jamais hors de la portée autorisée.
-        if not cfg.chemin_autorise(chemin):
-            continue
+    bal = getattr(cfg, "_balayage", None)
+    if bal is None:
+        from .balayage import balayer
+        bal = balayer(cfg)
+    for chemin in bal.fichiers:
         yield chemin
 
 
