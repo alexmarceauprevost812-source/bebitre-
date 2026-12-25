@@ -31,7 +31,7 @@ sys.path.insert(0, str(RACINE / "tests"))
 from test_contre_epreuves import (  # noqa: E402
     FAUX_GITHUB, Saute, _muet, audit, casse, contre_epreuve, dossier)
 from faux_serveur_ia import (  # noqa: E402
-    credule, eleve, faux_serveur, ligne_alerte, port_ferme, sage, toujours)
+    credule, eleve, faux_serveur, ligne_alerte, lignes_de_code, port_ferme, sage, toujours)
 
 from bebitre import banc, core, ecole_ia, ia, rapport  # noqa: E402
 from bebitre import ConfigBebitre, Trouvaille  # noqa: E402
@@ -668,6 +668,12 @@ def test_ia_montre_le_code_des_fonctions_appelees():
     contre_epreuve("IA : le code des fonctions appelées est montré ; une fonction cachée n'est pas une preuve",
                    corps_montre, lambda: casse(ia, "index_du_projet", lambda cfg, fichiers: {}))
 
+    # Sous Windows, les chemins ont des « \\ » : le fichier montré au modèle reste écrit avec des « / ».
+    from bebitre import utils
+    vrai = utils.chemin_relatif
+    with casse(utils, "chemin_relatif", lambda chemin, racine: vrai(chemin, racine).replace("/", "\\")):
+        assert corps_montre(), "avec des chemins à la Windows, le code de la fonction appelée n'est plus montré"
+
     # Deuxième sabotage : sans la règle, « verifier_taille(n); » passerait pour une preuve.
     with casse(ia, "LIBC", ia.LIBC | {"verifier_taille"}):
         assert not corps_montre(), "l'essai passe encore quand une fonction cachée est acceptée comme preuve"
@@ -739,6 +745,43 @@ def test_ecole_numeros_decales_ordre_melange_et_pieges():
     contre_epreuve("école : numéros de ligne décalés, pièges notés, intervalle affiché",
                    lambda: numeros_decales() and pieges_notes() and intervalle(),
                    lambda: casse(ecole_ia.Cas, "decalage", property(lambda self: 0)))
+
+
+def test_ia_contre_verification_garde_l_alerte_en_haut():
+    def change_d_avis(question):          # « fausse » d'abord ; « vraie » quand on le fait chercher
+        if "CONTRE-VÉRIFICATION" in question:
+            return json.dumps({"avis": "vraie", "ligne_preuve": None, "raison": "le test porte sur autre"})
+        return eleve_question(question)
+
+    def tient_bon(question):
+        return eleve_question(question)
+
+    def eleve_question(question):
+        code, alerte = lignes_de_code(question), ligne_alerte(question)
+        borne = next((n for n in sorted(code, reverse=True) if n < alerte and "if (" in code[n] and "<" in code[n]), None)
+        if borne:
+            return json.dumps({"avis": "fausse", "ligne_preuve": borne, "raison": "il y a un test"})
+        return json.dumps({"avis": "vraie", "ligne_preuve": None, "raison": "rien ne borne"})
+
+    def lance(cerveau, **kw):
+        with dossier(PROJET) as d, faux_serveur(apres_examen(cerveau)) as faux:
+            res = avec_ia(d, faux, **kw)
+            texte = rapport.construire_markdown(res.cfg, res.trouvailles)
+            return relues(res), note_ia(res).extra, len(faux.demandes), texte
+
+    def ok():
+        sans, _, posees_sans, _ = lance(change_d_avis)                       # sans l'option : une seule passe
+        avec, note, posees_avec, texte = lance(change_d_avis, ia_contre=True)
+        ferme, note_ferme, _, texte_ferme = lance(tient_bon, ia_contre=True)
+        return (sans[15]["avis"] == "fausse" and posees_avec == posees_sans + 1      # une question de plus
+                and avec[15]["avis"] == ia.NSP and "contre-vérification en désaccord" in avec[15]["rejete"]
+                and note["contredits"] == 1 and note["fausses"] == 0
+                and "Jugées « fausses »" not in texte and "n'ont pas tenu" in texte   # restée en haut
+                and ferme[15]["avis"] == "fausse" and ferme[15]["contre_verifie"] is True
+                and note_ferme["contredits"] == 0 and "confirmée à la contre-vérification" in texte_ferme)
+
+    contre_epreuve("IA : contre-vérification — un désaccord, et l'alerte reste en haut", ok,
+                   lambda: casse(ia, "CONTRE_VERIFICATION", ""))
 
 
 # ─────────────────────────────── 5. LE BANC ───────────────────────────────

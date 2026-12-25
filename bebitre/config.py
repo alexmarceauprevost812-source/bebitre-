@@ -115,6 +115,9 @@ class ConfigBebitre:
     ia_delai: float = 60.0
     # Jetons de contexte demandés à Ollama à chaque requête (jamais sa valeur par défaut).
     ia_contexte: int = 12288
+    # Deuxième passe sur chaque « fausse » : le modèle doit chercher ce qui cloche.
+    # Un désaccord, et l'alerte reste en haut. Double le temps pour ces alertes-là.
+    ia_contre: bool = False
     # Ne pas se servir des avis déjà gardés dans .bebitre/avis_ia.json.
     ia_sans_memoire: bool = False
 

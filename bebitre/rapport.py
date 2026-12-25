@@ -155,6 +155,10 @@ def section_ia(trouvailles: list[Trouvaille]) -> list[str]:
                 else ", contexte décidé par le serveur (llama.cpp) : une question trop longue peut y être "
                      "coupée sans prévenir")
              + (f" ; modèle `{e['version']}`" if e.get("version") else "") + ".")
+    if e.get("contre"):
+        L.append(f"- Contre-vérification : chaque « fausse » a été redemandée en faisant chercher ce qui "
+                 f"cloche. **{e.get('contredits', 0)}** n'ont pas tenu : elles sont restées en haut, "
+                 "comptées « je ne sais pas ».")
     if e.get("reprises"):
         L.append(f"- {e['reprises']} avis repris de la mémoire (`.bebitre/avis_ia.json`) : même question, "
                  f"même modèle, même école. {e.get('demandes', 0)} question(s) vraiment posée(s) cette fois. "
@@ -407,6 +411,7 @@ def construire_markdown(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> st
                 L.append(f"- *Avis IA ({a.get('modele')}) :* **{a['avis']}**"
                          + (f" — ligne de preuve : {a['ligne_preuve']}" if a.get("ligne_preuve") else "")
                          + (f" — « {a['raison']} »" if a.get("raison") else "")
+                         + (" — confirmée à la contre-vérification" if a.get("contre_verifie") else "")
                          + f" (vu : {a.get('vu', '?')}"
                          + (f" + le code de {', '.join(a['appelees'])}" if a.get("appelees") else "")
                          + (f" ; PAS montrées : {', '.join(a['pas_montrees'][:5])}" if a.get("pas_montrees") else "")

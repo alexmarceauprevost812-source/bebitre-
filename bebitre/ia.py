@@ -464,7 +464,7 @@ def index_du_projet(cfg: ConfigBebitre, fichiers) -> dict:
         contenu = lire_texte(chemin)
         if not contenu:
             continue
-        rel = chemin_relatif(chemin, cfg.racine)
+        rel = chemin_relatif(chemin, cfg.racine).replace("\\", "/")     # « / » partout, même sous Windows
         for nom, lignes in definitions_c(sans_commentaires(contenu, chemin.suffix.lower(), chemin.name)).items():
             index.setdefault(nom, []).append((rel, lignes))
     return index
@@ -690,10 +690,12 @@ class Avis:
     rejete: str = ""           # pourquoi la réponse a été rejetée ("" = acceptée)
     demande: bool = True       # faux : la question n'a pas pu être posée
     technique: dict = field(default_factory=dict)   # jetons, contexte, fin, secondes, mémoire
+    contre_verifie: bool = False   # un « fausse » confirmé par la deuxième passe
 
     def to_dict(self) -> dict:
         return {"avis": self.avis, "ligne_preuve": self.ligne_preuve, "raison": self.raison,
-                "rejete": self.rejete, "demande": self.demande, "technique": self.technique}
+                "rejete": self.rejete, "demande": self.demande, "technique": self.technique,
+                "contre_verifie": self.contre_verifie}
 
 
 _LIEN = re.compile(r"(?:https?|ftp|file)://\S+|www\.\S+", re.IGNORECASE)
@@ -788,6 +790,34 @@ def avis_de(serveur: Serveur, texte: str, extrait: Extrait, delai: float | None 
     return avis
 
 
+CONTRE_VERIFICATION = """
+
+CONTRE-VÉRIFICATION
+Un premier relecteur a répondu « fausse » en donnant la ligne {ligne} comme preuve. Cherche ce qui cloche dans cette preuve :
+- le test porte-t-il sur la bonne variable (celle qui sert de taille à la ligne signalée) ?
+- est-il dans le bon sens ?
+- le plafond est-il plus petit que le tableau de destination ?
+- la protection dépend-elle d'une fonction dont le code n'est pas montré ?
+Si la protection tient vraiment, réponds « fausse » avec la ligne qui protège. Sinon réponds « vraie » ou « je ne sais pas »."""
+
+
+def contre_verifier(serveur: Serveur, texte: str, extrait: Extrait, avis: Avis,
+                    delai: float | None = None) -> Avis:
+    """La deuxième passe, pour un « fausse » seulement : on redemande au modèle en
+    lui faisant chercher ce qui cloche. Un seul désaccord, et l'alerte reste en
+    haut. Elle ne peut que rendre Bébitre plus prudente, jamais moins."""
+    try:
+        second = avis_de(serveur, texte + CONTRE_VERIFICATION.format(ligne=avis.ligne_preuve), extrait, delai)
+    except ServeurMuet:
+        return Avis(avis=NSP, rejete="contre-vérification impossible (le serveur n'a pas répondu)",
+                    technique=avis.technique)
+    if second.rejete or second.avis != "fausse":
+        dit = "réponse rejetée" if second.rejete else f"« {second.avis} »"
+        return Avis(avis=NSP, rejete=f"contre-vérification en désaccord ({dit})", technique=second.technique)
+    avis.contre_verifie = True
+    return avis
+
+
 def demander_avis(cfg: ConfigBebitre, serveur: Serveur, t: Trouvaille, macros=None,
                   contenus: dict | None = None, index: dict | None = None) -> tuple[Avis, Extrait | None]:
     """UNE alerte, UNE question. Lève ServeurMuet si le serveur ne répond pas."""
@@ -811,7 +841,10 @@ def demander_avis(cfg: ConfigBebitre, serveur: Serveur, t: Trouvaille, macros=No
                      extrait, _carte_du_fichier(cfg, t.fichier.replace("\\", "/")))
     restant = cfg.temps_restant()
     delai = serveur.delai if restant is None else max(1.0, min(serveur.delai, restant))
-    return avis_de(serveur, texte, extrait, delai), extrait
+    avis = avis_de(serveur, texte, extrait, delai)
+    if getattr(cfg, "ia_contre", False) and avis.avis == "fausse" and not avis.rejete:
+        avis = contre_verifier(serveur, texte, extrait, avis, delai)
+    return avis, extrait
 
 
 def passer(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> Trouvaille | None:
@@ -927,6 +960,8 @@ def passer(cfg: ConfigBebitre, trouvailles: list[Trouvaille]) -> Trouvaille | No
                  non_demandes=non_demandes, arret=arret, en_partie=partiels,
                  demandes=serveur.demandes, reprises=serveur.reprises, trop_longues=trop_longues,
                  secondes=round(time.time() - debut, 1), version=serveur.version,
+                 contre=bool(getattr(cfg, "ia_contre", False)),
+                 contredits=sum(v for k, v in rejets.items() if k.startswith("contre-vérification")),
                  reglages={"temperature": TEMPERATURE, "graine": serveur.graine, "jetons_max": JETONS_MAX,
                            "contexte": serveur.contexte if serveur.genre == "ollama" else None,
                            "format": ("schéma JSON" if serveur.schema and serveur.genre == "ollama"

@@ -91,6 +91,9 @@ def _parser() -> argparse.ArgumentParser:
                    help="Secondes maximum pour UN avis de l'IA (défaut 60).")
     p.add_argument("--ia-contexte", type=int, default=12288,
                    help="Jetons de contexte demandés à Ollama à chaque requête (défaut 12288).")
+    p.add_argument("--ia-contre-verification", action="store_true",
+                   help="Deuxième passe sur chaque alerte jugée « fausse » : le modèle doit chercher ce "
+                        "qui cloche dans sa preuve. Un désaccord, et l'alerte reste en haut.")
     p.add_argument("--ia-sans-memoire", action="store_true",
                    help="Repose toutes les questions, même celles déjà gardées dans .bebitre/avis_ia.json.")
     p.add_argument("--sarif", action="store_true",
@@ -324,6 +327,7 @@ def main(argv: list[str] | None = None) -> int:
         sans_carte=args.sans_carte, sarif=args.sarif,
         ia=args.ia, ia_adresse=args.ia_adresse, ia_delai=args.ia_delai,
         ia_contexte=args.ia_contexte, ia_sans_memoire=args.ia_sans_memoire,
+        ia_contre=args.ia_contre_verification,
         sur_fichier=progression,
     )
     if cfg.ia:

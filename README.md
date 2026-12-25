@@ -265,6 +265,14 @@ colonnes côte à côte — « motif trouvé » et « avis IA ».
 Si le serveur est éteint, ou s'il lâche en route : Bébitre finit quand même, et
 le dit.
 
+**La contre-vérification** (`--ia-contre-verification`, éteinte par défaut). Chaque
+alerte jugée « fausse » est redemandée au modèle en lui faisant chercher ce qui
+cloche dans sa preuve : mauvaise variable, test à l'envers, plafond plus grand
+que le tableau, fonction pas montrée. S'il ne redit pas « fausse », l'alerte
+reste en haut, comptée « je ne sais pas ». Elle ne peut que rendre Bébitre plus
+prudente. Elle double le temps pour ces alertes-là, et **n'a pas encore été
+essayée avec un vrai modèle**.
+
 **La mémoire des avis.** Chaque avis est écrit tout de suite dans
 `.bebitre/avis_ia.json`. La même question (même modèle, même école, même code)
 n'est pas reposée : un audit relancé ne refait que ce qui a changé, et après une
@@ -468,7 +476,7 @@ machine est affiché ⏭ *sauté*, jamais ✅.
 
 ---
 
-## État du projet — v0.6.0 « ce que la recherche a dit de réparer »
+## État du projet — v0.6.1 « ce que la recherche a dit de réparer »
 
 - ✅ Secrets (code + historique Git)
 - ✅ Défenses : Python en profondeur, 12 autres langages par motifs (tableau ci-dessus)
@@ -485,13 +493,13 @@ machine est affiché ⏭ *sauté*, jamais ✅.
 - ✅ v0.6 : contexte fixé et troncature détectée, schéma JSON, code des fonctions
   appelées, mémoire des avis, examen de 40 cas avec pièges, notes avec fourchette
 - ✅ Rapport au format SARIF (`--sarif`), écrit par Bébitre elle-même
+- ✅ Contre-vérification des « fausse » (en option, à mesurer avec un vrai modèle)
 - ⏳ L'examen de 40 cas et le banc : à repasser avec un vrai modèle
 
 🔜 Ensuite : la veille sur GitHub à chaque envoi ; `bebitre -start --partout`
 (tous tes nouveaux projets) ; comprendre le C au lieu de seulement le lire
 (compiler avec les *sanitizers* et attaquer) ; fuzzing des classes Python ;
 une file d'alertes par module au lieu de plusieurs modèles en parallèle (sur
-8 Go de carte, le parallèle ralentit tout) ; une deuxième passe « avocat du
-diable » sur les alertes jugées « fausse » ; transformer une erreur du modèle,
+8 Go de carte, le parallèle ralentit tout) ; transformer une erreur du modèle,
 corrigée à la main, en nouvelle leçon — seulement si l'examen ne baisse pas ;
 un banc avec de vraies failles plantées exprès dans une copie du projet.
