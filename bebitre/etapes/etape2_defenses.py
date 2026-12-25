@@ -26,6 +26,7 @@ from ..config import (
 )
 from ..trouvaille import Trouvaille
 from ..utils import chemin_relatif, lire_texte, parcourir_fichiers
+from . import lecture_motifs
 from .lecture_c import EXT_C, Macros, analyser_c_detail
 
 
@@ -336,7 +337,7 @@ def _sql_dans_python(contenu: str, fichier_rel: str) -> list[Trouvaille]:
 EXT_CODE = {
     ".py", ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".rs", ".cs", ".swift",
     ".kt", ".kts", ".m", ".mm", ".s", ".asm", ".lua", ".pl", ".pm", ".dart", ".scala",
-    ".zig", ".ps1", ".bat", ".cmd", ".sql", ".r", ".jl", ".ex", ".exs", ".erl", ".hs",
+    ".zig", ".ps1", ".psm1", ".nasm", ".bat", ".cmd", ".sql", ".r", ".jl", ".ex", ".exs", ".erl", ".hs",
     ".ml", ".nim", ".v", ".sv", ".vhd", ".java", ".go", ".rb", ".php", ".sh", ".bash",
     ".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".vue", ".svelte", ".html", ".htm",
 }
@@ -344,7 +345,7 @@ EXT_CODE = {
 
 def extensions_analysees() -> set:
     """Les langages que l'étape 2 sait vraiment regarder."""
-    return {".py"} | EXT_MOTIFS | EXT_C
+    return {".py"} | EXT_MOTIFS | EXT_C | lecture_motifs.extensions_lues()
 
 
 def analyser_contenu(contenu: str, rel: str, ext: str, macros=None):
@@ -354,7 +355,36 @@ def analyser_contenu(contenu: str, rel: str, ext: str, macros=None):
         return _analyser_python(contenu, rel) + _sql_dans_python(contenu, rel), []
     if ext in EXT_C:
         return analyser_c_detail(contenu, rel, macros)
-    return _analyser_texte(contenu, rel, ext), []
+    trouvailles = _analyser_texte(contenu, rel, ext) if ext in EXT_MOTIFS else []
+    langage = lecture_motifs.langage_de(ext)
+    if langage:
+        trouvailles.extend(lecture_motifs.analyser(contenu, rel, langage))
+    return trouvailles, []
+
+
+# Scripts sans extension : on regarde leur première ligne (#!/bin/sh, #!/usr/bin/env python3…).
+_SHEBANGS = (("python", ".py"), ("pwsh", ".ps1"), ("powershell", ".ps1"), ("node", ".js"),
+             ("ruby", ".rb"), ("php", ".php"), ("perl", ".pl"), ("lua", ".lua"),
+             ("bash", ".sh"), ("dash", ".sh"), ("zsh", ".sh"), ("ksh", ".sh"), ("sh", ".sh"))
+
+
+def extension_effective(chemin) -> str:
+    """L'extension du fichier, ou celle que dit sa première ligne s'il n'en a pas."""
+    ext = chemin.suffix.lower()
+    if ext:
+        return ext
+    try:
+        with open(chemin, "rb") as f:
+            debut = f.read(80)
+    except OSError:
+        return ""
+    if not debut.startswith(b"#!"):
+        return ""
+    ligne = debut.split(b"\n", 1)[0].decode("ascii", "replace")
+    for mot, extension in _SHEBANGS:
+        if re.search(r"(?:/|\s)" + mot + r"[\d.]*(?:\s|$)", ligne):
+            return extension
+    return ""
 
 
 def macros_du_projet(cfg: ConfigBebitre, fichiers) -> Macros:
@@ -389,7 +419,7 @@ def executer(cfg: ConfigBebitre) -> list[Trouvaille]:
                             "précède est réel."),
                 reparation="Augmente --temps-max ou exclus des dossiers (--exclure)."))
             break
-        ext = chemin.suffix.lower()
+        ext = extension_effective(chemin)
         if ext not in sait:
             if ext in EXT_CODE:
                 non_analyses[ext] = non_analyses.get(ext, 0) + 1
