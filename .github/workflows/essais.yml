@@ -12,7 +12,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python: ["3.9", "3.12"]
+        python: ["3.12", "3.x"]        # 3.x = la plus récente
+        include:
+          # La plus vieille version encore offerte (Windows seulement : les
+          # machines Linux de GitHub n'ont plus Python 3.9).
+          - os: windows-latest
+            python: "3.9"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
